@@ -107,6 +107,10 @@ export type RunDetail = {
   can_decide: boolean;
   can_cancel: boolean;
   can_raise_budget: boolean;
+  /** The agent answered and this person may send it a new message. */
+  can_reply: boolean;
+  /** A message was sent and the agent has not taken it yet. */
+  reply_pending: boolean;
 };
 
 export type WaitingRun = {

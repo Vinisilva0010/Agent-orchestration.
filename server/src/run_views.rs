@@ -425,6 +425,10 @@ struct RunDetail {
     can_decide: bool,
     can_cancel: bool,
     can_raise_budget: bool,
+    /// The agent answered and the person may send it a new message.
+    can_reply: bool,
+    /// A message was sent and the engine has not taken it yet.
+    reply_pending: bool,
 }
 
 type DetailRow = (
@@ -486,6 +490,16 @@ async fn run_detail(
     if access == Access::Hidden {
         return Err(ApiError::not_found());
     }
+    // Agents that were never registered (command line runs) take no messages.
+    let (agent_active, reply_pending): (bool, bool) = sqlx::query_as(
+        "SELECT coalesce((SELECT archived_at IS NULL FROM agents WHERE id = $1), false), \
+                EXISTS (SELECT 1 FROM run_requests WHERE run_id = $2 AND kind = 'message' \
+                        AND processed_at IS NULL)",
+    )
+    .bind(&agent_id)
+    .bind(&run_id)
+    .fetch_one(&state.pool)
+    .await?;
     let run_state: Value = serde_json::from_str(&run_state).unwrap_or(Value::Null);
     let executions: Vec<(String, String, String, Option<String>)> = sqlx::query_as(concat!(
         "SELECT call_id, state, ",
@@ -525,6 +539,11 @@ async fn run_detail(
         can_decide: status == "awaiting_approval" && matches!(access, Access::Use | Access::Manage),
         can_cancel: waiting && access == Access::Manage,
         can_raise_budget: status == "awaiting_budget" && user.role == "admin",
+        can_reply: crate::runs::REPLY_STATUSES.contains(&status.as_str())
+            && matches!(access, Access::Use | Access::Manage)
+            && agent_active
+            && !reply_pending,
+        reply_pending,
         cost_micros: run_state
             .get("cost_micros")
             .and_then(Value::as_i64)

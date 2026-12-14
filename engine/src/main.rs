@@ -472,6 +472,31 @@ async fn apply_request(
                 .map_err(|error| error.to_string())?;
             Ok(run.state.status.as_str().to_string())
         }
+        "message" => {
+            if !matches!(run.state.status, RunStatus::Completed | RunStatus::MaxSteps) {
+                return Ok("skipped: only a finished run can take a new message".to_string());
+            }
+            let text = request
+                .payload
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty() && text.chars().count() <= 8000)
+                .ok_or("the request has no valid text")?;
+            let agent = build_agent(settings, store, &run).await?;
+            let state = agent
+                .continue_with(run.state.clone(), text)
+                .map_err(|error| error.to_string())?;
+            let run = store
+                .save(run, state)
+                .await
+                .map_err(|error| error.to_string())?;
+            let run = Runner::new(&agent, store)
+                .drive(run)
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok(run.state.status.as_str().to_string())
+        }
         other => Err(format!("unknown request kind: {other}")),
     }
 }

@@ -245,6 +245,8 @@ pub enum EngineError {
     NotAwaitingApproval,
     #[error("the run is not waiting for more budget")]
     NotAwaitingBudget,
+    #[error("only a finished run can take a new message")]
+    NotFinishedForMessage,
 }
 
 fn tier_rank(tier: ModelTier) -> u8 {
@@ -425,6 +427,36 @@ impl Agent {
         }
         state.status = RunStatus::Running;
         state.error = None;
+        Ok(state)
+    }
+
+    /// Adds a person's new message to a run that finished its answer (or hit
+    /// its step limit), so the same run goes on with its whole history and
+    /// what is left of its budget. The step count starts again for the new
+    /// message. Runs that failed, ran out of budget or are still working
+    /// cannot take a message.
+    pub fn continue_with(&self, mut state: RunState, text: &str) -> Result<RunState, EngineError> {
+        if !matches!(state.status, RunStatus::Completed | RunStatus::MaxSteps) {
+            return Err(EngineError::NotFinishedForMessage);
+        }
+        let block = ContentBlock::Text {
+            text: text.to_string(),
+            signature: None,
+        };
+        // A run stopped by its step limit may end with tool results, which
+        // are a person's turn; the new text joins that turn.
+        match state.messages.last_mut() {
+            Some(last) if last.role == Role::User => last.content.push(block),
+            _ => state.messages.push(Message {
+                role: Role::User,
+                content: vec![block],
+            }),
+        }
+        state.steps = 0;
+        state.final_text.clear();
+        state.error = None;
+        state.invalid_tool_steps = 0;
+        state.status = RunStatus::Running;
         Ok(state)
     }
 
