@@ -7,11 +7,26 @@ import { keyProblem } from "@/lib/keys";
 import type { Credential } from "@/lib/types";
 import { Badge, Card, ErrorNote, InfoNote, buttonDanger, buttonPrimary, inputClass } from "./ui";
 
-export const PROVIDERS = [
+/** The three main companies, always shown. */
+export const MAIN_PROVIDERS = [
   { id: "anthropic", name: "Anthropic (modelos Claude)" },
   { id: "openai", name: "OpenAI (modelos GPT)" },
   { id: "gemini", name: "Google (modelos Gemini)" },
 ] as const;
+
+/** Services that use the OpenAI Chat Completions format, often cheaper. */
+export const CHAT_PROVIDERS = [
+  { id: "deepseek", name: "DeepSeek (modelos DeepSeek)" },
+  { id: "qwen", name: "Alibaba (modelos Qwen)" },
+  { id: "kimi", name: "Moonshot (modelos Kimi)" },
+  { id: "glm", name: "Z.ai (modelos GLM)" },
+  { id: "minimax", name: "MiniMax (modelos MiniMax)" },
+  { id: "openrouter", name: "OpenRouter (modelos de várias empresas)" },
+  { id: "compatible", name: "Outro serviço compatível com a OpenAI" },
+] as const;
+
+/** Every key slot of the gateway, in the order shown. */
+export const PROVIDERS = [...MAIN_PROVIDERS, ...CHAT_PROVIDERS] as const;
 
 /**
  * One provider's key. The page only ever knows whether a key exists. The key

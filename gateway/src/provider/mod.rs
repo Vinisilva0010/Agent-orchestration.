@@ -2,6 +2,7 @@
 //! `protocol` crate, shared with the agent engine, and are re-exported here.
 
 pub mod anthropic;
+pub mod chat;
 pub mod gemini;
 mod http;
 pub mod mock;

@@ -1,6 +1,6 @@
 "use client";
 
-import { PROVIDERS, ProviderKey } from "@/components/provider-key";
+import { CHAT_PROVIDERS, MAIN_PROVIDERS, ProviderKey } from "@/components/provider-key";
 import { useMe } from "@/components/shell";
 import { ErrorNote, PageTitle } from "@/components/ui";
 import { messageFor } from "@/lib/api";
@@ -31,11 +31,28 @@ export default function SettingsPage() {
       {credentials.loading ? <p className="text-lg">Carregando...</p> : null}
       {credentials.data ? (
         <div className="flex flex-col gap-6">
-          {PROVIDERS.map((provider) => (
+          {MAIN_PROVIDERS.map((provider) => (
             <ProviderKey key={provider.id} id={provider.id} name={provider.name}
               credential={credentials.data?.find((item) => item.provider === provider.id)}
               onChanged={credentials.refresh} />
           ))}
+          <details className="rounded-[10px] border-2 border-ink bg-paper px-4 py-3"
+            open={credentials.data.some((item) => CHAT_PROVIDERS.some((provider) => provider.id === item.provider))}>
+            <summary className="cursor-pointer text-2xl font-bold">
+              Outras empresas de IA: DeepSeek, Qwen, Kimi, GLM, MiniMax e OpenRouter
+            </summary>
+            <p className="mt-3 text-lg">
+              Costumam cobrar menos por uso. Guardar uma chave aqui não troca a empresa que os agentes usam:
+              essa escolha é feita na instalação.
+            </p>
+            <div className="mt-4 flex flex-col gap-6">
+              {CHAT_PROVIDERS.map((provider) => (
+                <ProviderKey key={provider.id} id={provider.id} name={provider.name}
+                  credential={credentials.data?.find((item) => item.provider === provider.id)}
+                  onChanged={credentials.refresh} />
+              ))}
+            </div>
+          </details>
         </div>
       ) : null}
     </>

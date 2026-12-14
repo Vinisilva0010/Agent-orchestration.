@@ -30,24 +30,49 @@ pub enum CredentialProvider {
     Anthropic,
     Openai,
     Gemini,
+    Deepseek,
+    Qwen,
+    Kimi,
+    Glm,
+    Minimax,
+    Openrouter,
+    /// Any other service that speaks the OpenAI Chat Completions format.
+    Compatible,
 }
 
 impl CredentialProvider {
+    pub const ALL: [Self; 10] = [
+        Self::Anthropic,
+        Self::Openai,
+        Self::Gemini,
+        Self::Deepseek,
+        Self::Qwen,
+        Self::Kimi,
+        Self::Glm,
+        Self::Minimax,
+        Self::Openrouter,
+        Self::Compatible,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Anthropic => "anthropic",
             Self::Openai => "openai",
             Self::Gemini => "gemini",
+            Self::Deepseek => "deepseek",
+            Self::Qwen => "qwen",
+            Self::Kimi => "kimi",
+            Self::Glm => "glm",
+            Self::Minimax => "minimax",
+            Self::Openrouter => "openrouter",
+            Self::Compatible => "compatible",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "anthropic" => Some(Self::Anthropic),
-            "openai" => Some(Self::Openai),
-            "gemini" => Some(Self::Gemini),
-            _ => None,
-        }
+        Self::ALL
+            .into_iter()
+            .find(|provider| provider.as_str() == value)
     }
 }
 
@@ -57,7 +82,9 @@ pub enum VaultError {
     InvalidMasterKey,
     #[error("api_key must be 1 to 512 visible characters without spaces")]
     InvalidApiKey,
-    #[error("unknown provider; expected anthropic, openai or gemini")]
+    #[error(
+        "unknown provider; expected anthropic, openai, gemini, deepseek, qwen, kimi, glm, minimax, openrouter or compatible"
+    )]
     UnknownProvider,
     #[error("credential could not be decrypted")]
     Decryption,
@@ -305,6 +332,23 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn every_provider_has_a_key_slot_in_the_database(pool: PgPool) {
+        let vault = Vault::new(pool, &master(1)).unwrap();
+        for provider in CredentialProvider::ALL {
+            assert_eq!(CredentialProvider::parse(provider.as_str()), Some(provider));
+            let key = format!("sk-{}-123", provider.as_str());
+            vault.store(provider, &api_key(&key)).await.unwrap();
+            let loaded = vault.load(provider).await.unwrap().unwrap();
+            assert_eq!(loaded.expose_secret(), key);
+        }
+        assert_eq!(
+            vault.list().await.unwrap().len(),
+            CredentialProvider::ALL.len()
+        );
+        assert_eq!(CredentialProvider::parse("mistral"), None);
     }
 
     #[sqlx::test(migrations = "./migrations")]
