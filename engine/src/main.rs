@@ -17,27 +17,20 @@
 //! Exit codes: 0 completed, 2 budget exceeded, 3 other failure, 4 unsafe
 //! environment or configuration, 10 waiting for approval, 64 usage error.
 
-use std::{
-    collections::HashMap,
-    io::BufRead,
-    process::ExitCode,
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{collections::HashMap, io::BufRead, process::ExitCode, sync::Arc, time::Duration};
 
 use engine::{
     agent::{Agent, AgentConfig, Decision, RunState, RunStatus},
+    builtin::builtin_tools,
     gateway::{GatewayClient, issue_task_token},
     runner::Runner,
     sandbox::{SandboxClient, run_python_tool},
     secrets_guard,
     store::{ClaimedTask, RunRequest, RunStore, StoredRun, connect},
-    tools::{Tool, ToolRegistry, TypedTool},
+    tools::ToolRegistry,
 };
 use protocol::ModelTier;
-use schemars::JsonSchema;
 use secrecy::SecretString;
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 const USAGE: &str = "usage:\n  engine run [--tier small|standard|large] [--budget-micros N] \
@@ -45,49 +38,6 @@ const USAGE: &str = "usage:\n  engine run [--tier small|standard|large] [--budge
 const DEFAULT_GATEWAY_URL: &str = "http://127.0.0.1:8081";
 const DEFAULT_BUDGET_MICROS: u64 = 50_000;
 const AGENT_ID: &str = "demo-agent";
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct NoArgs {}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct ArchiveArgs {
-    #[serde(default = "latest_report")]
-    report_id: String,
-}
-
-fn latest_report() -> String {
-    "latest".to_string()
-}
-
-fn demo_tools(sandbox: Option<Arc<dyn Tool>>) -> ToolRegistry {
-    let get_time = TypedTool::new(
-        "get_time",
-        "Returns the current Unix time.",
-        |_: NoArgs| async {
-            let seconds = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|_| "clock error".to_string())?
-                .as_secs();
-            Ok(format!("unix time {seconds}"))
-        },
-    );
-    let archive = TypedTool::new(
-        "archive_report",
-        "Archives a report. This cannot be undone.",
-        |args: ArchiveArgs| async move {
-            Ok(format!(
-                "report {} archived (demo tool: nothing was changed)",
-                args.report_id
-            ))
-        },
-    )
-    .mark_irreversible();
-    let mut tools: Vec<Arc<dyn Tool>> = vec![Arc::new(get_time), Arc::new(archive)];
-    tools.extend(sandbox);
-    ToolRegistry::new(tools).unwrap_or_default()
-}
 
 struct Settings {
     gateway_url: String,
@@ -137,7 +87,11 @@ fn fail(message: &str) -> u8 {
     3
 }
 
-async fn build_agent(settings: &Settings, run: &StoredRun) -> Result<Agent, String> {
+async fn build_agent(
+    settings: &Settings,
+    store: &RunStore,
+    run: &StoredRun,
+) -> Result<Agent, String> {
     let token = issue_task_token(
         &settings.gateway_url,
         &settings.issuer_secret,
@@ -148,15 +102,28 @@ async fn build_agent(settings: &Settings, run: &StoredRun) -> Result<Agent, Stri
     .await
     .map_err(|error| format!("could not get a task token: {error}"))?;
     let client = GatewayClient::new(&settings.gateway_url, token).map_err(|e| e.to_string())?;
-    let config = AgentConfig {
-        tier: run.tier,
-        ..AgentConfig::default()
-    };
     let sandbox = settings
         .sandbox
         .as_ref()
         .map(|sandbox| run_python_tool(Arc::clone(sandbox), run.id.clone()));
-    Ok(Agent::new(client, demo_tools(sandbox), config))
+    let available = builtin_tools(sandbox);
+    // Agents of the workspace get what the agent builder set. Runs started
+    // from the command line have no agent row and get every tool.
+    let (registry, config) = match store
+        .agent_profile(&run.agent_id)
+        .await
+        .map_err(|error| format!("could not read the agent: {error}"))?
+    {
+        Some(profile) => (profile.registry(available), profile.config(run.tier)),
+        None => (
+            ToolRegistry::new(available).unwrap_or_default(),
+            AgentConfig {
+                tier: run.tier,
+                ..AgentConfig::default()
+            },
+        ),
+    };
+    Ok(Agent::new(client, registry, config))
 }
 
 fn emit_approval(agent: &Agent, run: &StoredRun) {
@@ -217,7 +184,7 @@ async fn command_run(settings: &Settings, store: &RunStore, args: &[String]) -> 
         Ok(run) => run,
         Err(error) => return fail(&error.to_string()),
     };
-    let agent = match build_agent(settings, &run).await {
+    let agent = match build_agent(settings, store, &run).await {
         Ok(agent) => agent,
         Err(error) => return fail(&error),
     };
@@ -264,7 +231,7 @@ async fn command_decide(settings: &Settings, store: &RunStore, run_id: &str, ans
         Ok(run) => run,
         Err(error) => return fail(&error.to_string()),
     };
-    let agent = match build_agent(settings, &run).await {
+    let agent = match build_agent(settings, store, &run).await {
         Ok(agent) => agent,
         Err(error) => return fail(&error),
     };
@@ -395,7 +362,7 @@ async fn start_task(settings: &Settings, store: &RunStore, task: ClaimedTask) {
         }
         ClaimedTask::Started { task_start_id, run } => (task_start_id, *run),
     };
-    let outcome = match build_agent(settings, &run).await {
+    let outcome = match build_agent(settings, store, &run).await {
         Ok(agent) => match Runner::new(&agent, store).drive(run.clone()).await {
             Ok(run) => run.state.status.as_str().to_string(),
             Err(error) => format!("failed: {error}"),
@@ -442,7 +409,7 @@ async fn apply_request(
                         .collect()
                 })
                 .unwrap_or_default();
-            let agent = build_agent(settings, &run).await?;
+            let agent = build_agent(settings, store, &run).await?;
             let run = Runner::new(&agent, store)
                 .decide(&run.id, &Decision::PerCall(approved))
                 .await
@@ -467,7 +434,7 @@ async fn apply_request(
                 .map_err(|error| error.to_string())?;
             // Issuing the token again raises the task limit in the gateway and
             // keeps what was already spent.
-            let agent = build_agent(settings, &run).await?;
+            let agent = build_agent(settings, store, &run).await?;
             let state = agent
                 .record_budget_increase(run.state.clone())
                 .map_err(|error| error.to_string())?;
@@ -501,6 +468,31 @@ async fn apply_request(
             }
             let run = store
                 .save(run, state)
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok(run.state.status.as_str().to_string())
+        }
+        "message" => {
+            if !matches!(run.state.status, RunStatus::Completed | RunStatus::MaxSteps) {
+                return Ok("skipped: only a finished run can take a new message".to_string());
+            }
+            let text = request
+                .payload
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty() && text.chars().count() <= 8000)
+                .ok_or("the request has no valid text")?;
+            let agent = build_agent(settings, store, &run).await?;
+            let state = agent
+                .continue_with(run.state.clone(), text)
+                .map_err(|error| error.to_string())?;
+            let run = store
+                .save(run, state)
+                .await
+                .map_err(|error| error.to_string())?;
+            let run = Runner::new(&agent, store)
+                .drive(run)
                 .await
                 .map_err(|error| error.to_string())?;
             Ok(run.state.status.as_str().to_string())

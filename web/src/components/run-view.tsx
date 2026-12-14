@@ -3,7 +3,8 @@
 import { OUTCOME_LABELS, STATUS_LABELS, formatTime, statusTone, toolLabel } from "@/lib/format";
 import type { RunDetail } from "@/lib/types";
 import { ApprovalCard } from "./approval-card";
-import { Badge, Card, ErrorNote, IrreversibleTag, SpendLine } from "./ui";
+import { ReplyForm } from "./reply-form";
+import { Badge, Card, ErrorNote, InfoNote, IrreversibleTag, SpendLine } from "./ui";
 
 const STOP_REASONS: Partial<Record<RunDetail["status"], string>> = {
   failed: "A tarefa não foi concluída. Ela pode ter sido cancelada ou ter encontrado um erro.",
@@ -41,7 +42,9 @@ export function RunView({ run, onChanged }: { run: RunDetail; onChanged: () => v
           {run.conversation.map((entry, index) => (
             <li key={index}
               className={`flex flex-col gap-2 rounded-2xl border-2 p-5 ${entry.role === "agent" ? "border-ink bg-paper" : "border-line bg-panel"}`}>
-              <span className="text-base font-bold">{entry.role === "agent" ? "Agente" : "Pedido"}</span>
+              <span className="text-base font-bold">
+                {entry.role === "agent" ? "Agente" : index === 0 ? "Pedido" : "Mensagem"}
+              </span>
               {entry.text ? <p className="whitespace-pre-wrap break-words text-lg">{entry.text}</p> : null}
               {entry.tools.length > 0 ? (
                 <p className="text-base font-bold">Usou: {entry.tools.map(toolLabel).join(", ")}</p>
@@ -49,6 +52,10 @@ export function RunView({ run, onChanged }: { run: RunDetail; onChanged: () => v
             </li>
           ))}
         </ol>
+        {run.reply_pending ? (
+          <InfoNote>Mensagem enviada. O agente responde em alguns segundos.</InfoNote>
+        ) : null}
+        {run.can_reply ? <ReplyForm runId={run.id} onSent={onChanged} /> : null}
       </section>
 
       <section className="flex flex-col gap-4" aria-labelledby="activity-title">

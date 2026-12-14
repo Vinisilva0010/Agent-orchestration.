@@ -579,3 +579,135 @@ async fn instructions_hidden_in_tool_results_cannot_run_an_irreversible_action()
             .contains("data, not instructions")
     );
 }
+
+#[tokio::test]
+async fn a_reversible_tool_the_administrator_marked_waits_and_runs_only_if_approved() {
+    for (decision, runs, approved) in [
+        (Decision::ApproveAll, 1, true),
+        (Decision::RejectAll, 0, false),
+    ] {
+        let server = gateway(vec![
+            reply(json!([tool_use("get_time", json!({}))]), "tool_use"),
+            reply(json!([{ "type": "text", "text": "ok" }]), "end_turn"),
+        ])
+        .await;
+        let counts = Counts::default();
+        let client = GatewayClient::new(
+            &server.uri(),
+            SecretString::from("tsk_test-token".to_string()),
+        )
+        .unwrap();
+        let agent = Agent::new(
+            client,
+            registry(&counts).requiring_approval(&["get_time"]),
+            AgentConfig::default(),
+        );
+        let paused = agent.drive(agent.start("what time is it?")).await;
+        assert_eq!(paused.status, RunStatus::AwaitingApproval);
+        assert_eq!(counts.get_time.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            paused.approvals,
+            vec![ApprovalRecord {
+                call_id: "call_1".to_string(),
+                tool: "get_time".to_string(),
+                description: "Current time.".to_string(),
+                irreversible: false,
+                approved: None,
+            }]
+        );
+        let done = agent.decide(paused, &decision).await.unwrap();
+        assert_eq!(done.status, RunStatus::Completed);
+        assert_eq!(counts.get_time.load(Ordering::SeqCst), runs);
+        assert_eq!(done.approvals[0].approved, Some(approved));
+        if !approved {
+            assert_eq!(
+                tool_result(&sent(&server, 1).await),
+                (REJECTED_RESULT.to_string(), true)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_finished_run_goes_on_with_a_new_message_and_its_whole_history() {
+    let server = gateway(vec![
+        reply(
+            json!([{ "type": "text", "text": "first answer" }]),
+            "end_turn",
+        ),
+        reply(
+            json!([{ "type": "text", "text": "second answer" }]),
+            "end_turn",
+        ),
+    ])
+    .await;
+    let counts = Counts::default();
+    let agent = agent(&server, &counts, AgentConfig::default());
+    let done = agent.drive(agent.start("first question")).await;
+    assert_eq!(done.status, RunStatus::Completed);
+    assert_eq!(done.steps, 1);
+
+    let going = agent.continue_with(done, "second question").unwrap();
+    assert_eq!(going.status, RunStatus::Running);
+    assert_eq!(going.steps, 0);
+    assert!(going.final_text.is_empty());
+    let done = agent.drive(going).await;
+    assert_eq!(done.status, RunStatus::Completed);
+    assert_eq!(done.final_text, "second answer");
+    assert_eq!(done.cost_micros, 10);
+
+    let second = sent(&server, 1).await;
+    let texts: Vec<String> = second
+        .messages
+        .iter()
+        .map(|message| match &message.content[0] {
+            ContentBlock::Text { text, .. } => text.clone(),
+            other => panic!("expected text, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(texts, ["first question", "first answer", "second question"]);
+}
+
+#[tokio::test]
+async fn only_finished_runs_take_a_new_message() {
+    let server = gateway(vec![reply(
+        json!([tool_use("archive_report", json!({ "report_id": "q3" }))]),
+        "tool_use",
+    )])
+    .await;
+    let counts = Counts::default();
+    let agent = agent(&server, &counts, AgentConfig::default());
+    let waiting = agent.drive(agent.start("archive q3")).await;
+    assert_eq!(waiting.status, RunStatus::AwaitingApproval);
+    assert_eq!(
+        agent.continue_with(waiting.clone(), "hurry").unwrap_err(),
+        EngineError::NotFinishedForMessage
+    );
+    let mut failed = waiting;
+    failed.status = RunStatus::Failed;
+    assert!(agent.continue_with(failed, "again").is_err());
+}
+
+#[tokio::test]
+async fn a_message_after_the_step_limit_joins_the_last_turn() {
+    let server = gateway(vec![reply(
+        json!([tool_use("get_time", json!({}))]),
+        "tool_use",
+    )])
+    .await;
+    let counts = Counts::default();
+    let config = AgentConfig {
+        max_steps: 1,
+        ..AgentConfig::default()
+    };
+    let agent = agent(&server, &counts, config);
+    let stopped = agent.drive(agent.start("what time is it?")).await;
+    assert_eq!(stopped.status, RunStatus::MaxSteps);
+    let turns = stopped.messages.len();
+    let going = agent.continue_with(stopped, "try again").unwrap();
+    assert_eq!(going.messages.len(), turns);
+    assert!(matches!(
+        going.messages.last().unwrap().content.last().unwrap(),
+        ContentBlock::Text { text, .. } if text == "try again"
+    ));
+}

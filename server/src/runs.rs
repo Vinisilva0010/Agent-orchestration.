@@ -12,8 +12,12 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sqlx::PgPool;
 
-use crate::http::{ApiError, AppState, CurrentUser, set_actor};
+use crate::{
+    http::{ApiError, AppState, CurrentUser, set_actor},
+    tasks::clean_task,
+};
 
 const MAX_APPROVALS: usize = 100;
 
@@ -23,6 +27,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/api/runs/{id}/decision", post(decide))
         .route("/api/runs/{id}/budget", post(raise_budget))
         .route("/api/runs/{id}/cancel", post(cancel))
+        .route("/api/runs/{id}/messages", post(send_message))
 }
 
 /// Administrators act on every agent. Others need a permission on the agent:
@@ -33,7 +38,17 @@ async fn may_act(
     agent_id: &str,
     manage: bool,
 ) -> Result<bool, ApiError> {
-    match user.role {
+    may_act_as(&state.pool, user.id, user.role, agent_id, manage).await
+}
+
+async fn may_act_as(
+    pool: &PgPool,
+    user_id: i64,
+    role: &str,
+    agent_id: &str,
+    manage: bool,
+) -> Result<bool, ApiError> {
+    match role {
         "admin" => return Ok(true),
         "viewer" => return Ok(false),
         _ => {}
@@ -41,9 +56,9 @@ async fn may_act(
     let level: Option<String> = sqlx::query_scalar(
         "SELECT level FROM agent_permissions WHERE user_id = $1 AND agent_id = $2",
     )
-    .bind(user.id)
+    .bind(user_id)
     .bind(agent_id)
-    .fetch_optional(&state.pool)
+    .fetch_optional(pool)
     .await?;
     Ok(match level.as_deref() {
         Some("manage") => true,
@@ -60,12 +75,16 @@ struct Run {
 }
 
 async fn load_run(state: &AppState, run_id: &str) -> Result<Run, ApiError> {
+    load_run_from(&state.pool, run_id).await
+}
+
+async fn load_run_from(pool: &PgPool, run_id: &str) -> Result<Run, ApiError> {
     let row: Option<(String, String, i64, String)> = sqlx::query_as(
         "SELECT agent_id, status, budget_micros, coalesce(state->'pending', '[]'::jsonb)::text \
          FROM engine_runs WHERE id = $1",
     )
     .bind(run_id)
-    .fetch_optional(&state.pool)
+    .fetch_optional(pool)
     .await?;
     let (agent_id, status, budget_micros, pending) = row.ok_or_else(ApiError::not_found)?;
     let pending: Value = serde_json::from_str(&pending).unwrap_or(Value::Null);
@@ -93,15 +112,34 @@ async fn record_request(
     kind: &'static str,
     payload: Value,
 ) -> Result<StatusCode, ApiError> {
-    let mut tx = state.pool.begin().await?;
-    set_actor(&mut tx, &format!("user:{}", user.id)).await?;
+    record_request_as(
+        &state.pool,
+        &format!("user:{}", user.id),
+        user.id,
+        run_id,
+        kind,
+        payload,
+    )
+    .await
+}
+
+async fn record_request_as(
+    pool: &PgPool,
+    actor: &str,
+    user_id: i64,
+    run_id: &str,
+    kind: &'static str,
+    payload: Value,
+) -> Result<StatusCode, ApiError> {
+    let mut tx = pool.begin().await?;
+    set_actor(&mut tx, actor).await?;
     let result = sqlx::query(
         "INSERT INTO run_requests (run_id, kind, payload, requested_by) VALUES ($1, $2, $3::jsonb, $4)",
     )
     .bind(run_id)
     .bind(kind)
     .bind(payload.to_string())
-    .bind(user.id)
+    .bind(user_id)
     .execute(&mut *tx)
     .await;
     match result {
@@ -310,4 +348,78 @@ async fn cancel(
         ));
     }
     record_request(&state, &user, &run_id, "cancel", json!({})).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewMessage {
+    text: String,
+}
+
+/// Statuses in which a run has finished its answer and can take a new
+/// message from a person.
+pub(crate) const REPLY_STATUSES: [&str; 2] = ["completed", "max_steps"];
+
+/// A person answers the agent: the same run goes on with its history and
+/// what is left of its budget. Anyone who may use the agent may answer, as
+/// anyone who may use it may start a task.
+async fn send_message(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(run_id): Path<String>,
+    Json(message): Json<NewMessage>,
+) -> Result<StatusCode, ApiError> {
+    request_message(
+        &state.pool,
+        &format!("user:{}", user.id),
+        user.id,
+        user.role,
+        &run_id,
+        &message.text,
+    )
+    .await
+}
+
+/// Records a person's new message for a finished run, after the same checks
+/// for the web interface and the Telegram bot.
+pub(crate) async fn request_message(
+    pool: &PgPool,
+    actor: &str,
+    user_id: i64,
+    role: &str,
+    run_id: &str,
+    text: &str,
+) -> Result<StatusCode, ApiError> {
+    let run = load_run_from(pool, run_id).await?;
+    if !may_act_as(pool, user_id, role, &run.agent_id, false).await? {
+        return Err(ApiError::forbidden());
+    }
+    let archived: bool =
+        sqlx::query_scalar("SELECT archived_at IS NOT NULL FROM agents WHERE id = $1")
+            .bind(&run.agent_id)
+            .fetch_optional(pool)
+            .await?
+            .unwrap_or(true);
+    if archived {
+        return Err(ApiError::conflict(
+            "agent_archived",
+            "the agent is archived and takes no new messages",
+        ));
+    }
+    if !REPLY_STATUSES.contains(&run.status.as_str()) {
+        return Err(ApiError::conflict(
+            "not_finished",
+            "the agent can take a new message once it has answered",
+        ));
+    }
+    let text = clean_task(text)?;
+    record_request_as(
+        pool,
+        actor,
+        user_id,
+        run_id,
+        "message",
+        json!({ "text": text }),
+    )
+    .await
 }

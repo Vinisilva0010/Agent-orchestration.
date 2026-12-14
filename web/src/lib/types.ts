@@ -16,6 +16,31 @@ export type AgentSummary = {
   can_manage: boolean;
 };
 
+/** What the agent builder set. Everyone who can see the agent sees it. */
+export type AgentSettings = {
+  instructions: string;
+  tools: string[];
+  approval_tools: string[];
+  max_steps: number;
+  escalate_to: Tier | null;
+};
+
+export type Tier = AgentSummary["tier"];
+
+export type AgentDetail = AgentSummary & { settings: AgentSettings };
+
+/** One tool of the engine's catalog. */
+export type ToolEntry = { name: string; irreversible: boolean; needs_sandbox: boolean };
+
+/** An active person and what they may do with one agent. */
+export type PersonAccess = {
+  id: number;
+  display_name: string;
+  email: string;
+  role: "admin" | "member" | "viewer";
+  level: "use" | "manage" | null;
+};
+
 export type RunStatus =
   | "queued"
   | "running"
@@ -82,6 +107,10 @@ export type RunDetail = {
   can_decide: boolean;
   can_cancel: boolean;
   can_raise_budget: boolean;
+  /** The agent answered and this person may send it a new message. */
+  can_reply: boolean;
+  /** A message was sent and the agent has not taken it yet. */
+  reply_pending: boolean;
 };
 
 export type WaitingRun = {

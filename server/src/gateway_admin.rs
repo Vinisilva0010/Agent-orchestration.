@@ -32,7 +32,7 @@ pub fn unsafe_server_env(names: impl IntoIterator<Item = String>) -> Vec<String>
             let upper = name.to_ascii_uppercase();
             matches!(
                 upper.as_str(),
-                "GATEWAY_ISSUER_SECRET" | "GATEWAY_MASTER_KEY"
+                "GATEWAY_ISSUER_SECRET" | "GATEWAY_MASTER_KEY" | "TELEGRAM_BOT_TOKEN"
             ) || upper.contains("API_KEY")
                 || upper.contains("PRIVATE_KEY")
         })
@@ -56,9 +56,10 @@ impl GatewayAdmin {
         if secret.expose_secret().chars().count() < 32 {
             return Err("GATEWAY_ADMIN_SECRET must have at least 32 characters".to_string());
         }
-        // reqwest is built without a bundled crypto backend; use ring, as the
-        // gateway and the engine do. Ignored if one is already installed.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        // reqwest is built without a bundled crypto backend. Use aws-lc-rs with
+        // the post-quantum hybrid key exchange (X25519MLKEM768) preferred, as
+        // every service does. Ignored if one is already installed.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let http = Client::builder()
             .timeout(Duration::from_secs(15))
             .connect_timeout(Duration::from_secs(5))
@@ -191,9 +192,10 @@ mod tests {
             "ANTHROPIC_API_KEY",
             "GATEWAY_ADMIN_SECRET",
             "SERVER_DATABASE_URL",
+            "TELEGRAM_BOT_TOKEN",
         ];
         let problems = unsafe_server_env(names.map(str::to_string));
-        assert_eq!(problems.len(), 3, "{problems:?}");
+        assert_eq!(problems.len(), 4, "{problems:?}");
         assert!(
             problems
                 .iter()

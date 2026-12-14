@@ -8,9 +8,10 @@ irreversible action waits for a person's approval, every model call reserves
 its maximum cost before it starts, and every change is written to an
 append-only, hash-chained audit log.
 
-> **Status:** in active development. Phases 1 to 4 are complete (gateway,
-> engine, sandbox, security hardening and the web interface). Not ready for
-> production use yet.
+> **Status:** in active development. Phases 1 to 7 are complete (gateway,
+> engine, sandbox, security hardening, the web interface, model providers, the
+> agent builder, and conversations in the interface and on Telegram). Not
+> ready for production use yet.
 
 ## What it guarantees
 
@@ -53,15 +54,66 @@ Light, high-contrast and plain Brazilian Portuguese, built for people who are
 not technical:
 
 - **Início**: what is waiting for a decision, start a task, the agents.
-- **Agentes**: each agent's tasks, conversation, what it did, results and spend.
+- **Agentes**: each agent's tasks, conversation, what it did, results and spend,
+  and how it works (instructions and tools).
+- **Criar agente** (administrators): start from a template or from zero, write
+  the instructions, pick tools and which of them ask a person first, the model
+  size, the spending limit per task, and who may use the agent.
 - **Aprovações**: irreversible actions explained before anyone approves.
 - **Gastos**: this month against the limit, tasks stopped by budget, limits per agent.
 - **Pessoas** and **Configurações** (administrators): accounts, roles,
   permissions and provider keys (typed once, never shown back).
+- **Minha conta**: link Telegram with a one-time code, and change the password.
+
+After an agent answers, anyone who may use it can reply in the same task: the
+run goes on with its whole history and what is left of its budget.
 
 The pages run under a strict Content Security Policy with a per-request nonce;
 sessions are `__Host-` cookies (Secure, HttpOnly, SameSite=Strict) checked by
 the Rust server on every request.
+
+## Agent builder
+
+Administrators build agents in **Agentes > Criar agente**, without editing
+files:
+
+| Setting | What it does |
+|---|---|
+| Instructions | Up to 8,000 characters, sent after the fixed safety rules; they add to them and never replace them. |
+| Tools | Only tools from the engine's catalog (`protocol/src/catalog.rs`). With none, the agent only writes answers. |
+| Approval | Any reversible tool can be set to wait for a person; irreversible tools always wait. |
+| Model | Small, standard or large, plus an optional larger fallback tier for overloads or repeated invalid tool calls. |
+| Limits | Spending per task (up to US$ 100) and model steps per task (1 to 30). |
+| Access | Who may use or manage the agent, on the agent's own page. |
+
+Changes apply to new tasks and to tasks waiting for a decision: a tool taken
+away cannot run even in a run that already asked for it. Agents created before
+the builder keep the tools every agent had (`get_time`, `archive_report`,
+`run_python`); new agents start with none.
+
+## Telegram
+
+People can send tasks to agents and get the answers on Telegram. Replying to
+an answer continues the conversation. Approvals and budget raises are never
+decided on Telegram: the bot sends a link to the workspace.
+
+1. Create a bot with [@BotFather](https://t.me/BotFather) and copy its token.
+2. Run the bot as its own process, the only one that holds the token:
+
+   ```bash
+   SERVER_DATABASE_URL=... SERVER_PUBLIC_ORIGIN=https://agents.example.com \
+   TELEGRAM_BOT_TOKEN=... ./target/debug/server telegram
+   ```
+
+3. Each person opens **Minha conta**, creates a code (valid once, for 10
+   minutes) and sends `/vincular CODE` to the bot.
+
+Bot commands: `/agentes` lists the agents the person may use, `/agente N`
+picks one, `/desvincular` unlinks the chat; any other text is a task for the
+picked agent. The bot answers only linked private chats (and `/start` for
+everyone), acts with the person's own permissions, and sends plain text only.
+`server serve` and the engine refuse to start with `TELEGRAM_BOT_TOKEN` in
+their environment.
 
 ## Model providers
 
@@ -179,6 +231,7 @@ and which variables each one receives.
 | `server migrate` | Apply all migrations and set the service roles' passwords. |
 | `server create-admin EMAIL NAME` | Create the first administrator (password on stdin). |
 | `server serve` | Run the HTTP API. |
+| `server telegram` | Run the Telegram bot (needs `TELEGRAM_BOT_TOKEN`). |
 | `engine worker [--once]` | Process task, approval, budget and cancel requests. |
 | `engine run "TASK"` | Run one task from the terminal. |
 | `engine decide RUN_ID approve\|reject` | Answer a waiting approval from the terminal. |
@@ -230,9 +283,9 @@ docs/ working notes
 - [x] Phase 4: web interface
 - [x] Phase 5: more model providers, including any OpenAI-compatible API
       (DeepSeek, Qwen, Kimi, GLM, MiniMax, OpenRouter), with per-model prices
-- [ ] Phase 6: agent builder: instructions, model, tools, approvals and
+- [x] Phase 6: agent builder: instructions, model, tools, approvals and
       permissions per agent
-- [ ] Phase 7: chat with agents in the web interface and on Telegram
+- [x] Phase 7: chat with agents in the web interface and on Telegram
 - [ ] Phase 8: connectors and an egress allowlist
 - [ ] Phase 9: installer, reverse proxy and a gVisor sandbox runtime
 - [ ] Phase 10: external anchoring of the audit log and recovery of stalled runs

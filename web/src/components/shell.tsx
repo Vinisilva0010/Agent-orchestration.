@@ -17,6 +17,7 @@ export const NAV: NavItem[] = [
   { href: "/gastos", label: "Gastos" },
   { href: "/pessoas", label: "Pessoas", adminOnly: true },
   { href: "/configuracoes", label: "Configurações", adminOnly: true },
+  { href: "/conta", label: "Minha conta" },
 ];
 
 const MeContext = createContext<Me | null>(null);

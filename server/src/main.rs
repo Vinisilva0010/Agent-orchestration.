@@ -17,7 +17,14 @@
 //!     X-Forwarded-For is believed for sign-in rate limits (default: none).
 //!     GATEWAY_ADMIN_SECRET and SERVER_GATEWAY_URL (default
 //!     http://127.0.0.1:8081) enable the key, limit and usage routes. Refuses
-//!     to start with the gateway issuer secret, the master key or provider keys.
+//!     to start with the gateway issuer secret, the master key, provider keys
+//!     or the Telegram bot token.
+//!
+//!   server telegram
+//!     Runs the Telegram bot, the only process that holds TELEGRAM_BOT_TOKEN.
+//!     Reads SERVER_DATABASE_URL, SERVER_PUBLIC_ORIGIN (for links in messages)
+//!     and TELEGRAM_API_URL (default https://api.telegram.org). Refuses the
+//!     same secrets as `serve`, and GATEWAY_ADMIN_SECRET.
 
 use std::{io::BufRead, net::SocketAddr, process::ExitCode, time::Duration};
 
@@ -25,7 +32,7 @@ use secrecy::{ExposeSecret, SecretString};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use zeroize::Zeroize;
 
-const USAGE: &str = "usage:\n  server migrate\n  server create-admin EMAIL NAME   (password on standard input)\n  server serve";
+const USAGE: &str = "usage:\n  server migrate\n  server create-admin EMAIL NAME   (password on standard input)\n  server serve\n  server telegram";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -33,6 +40,7 @@ async fn main() -> ExitCode {
     let result = match args.as_slice() {
         [command] if command == "migrate" => migrate().await,
         [command] if command == "serve" => serve().await,
+        [command] if command == "telegram" => telegram().await,
         [command, email, name] if command == "create-admin" => create_admin(email, name).await,
         _ => {
             eprintln!("{USAGE}");
@@ -162,6 +170,111 @@ async fn serve() -> Result<String, String> {
     .await
     .map_err(|error| format!("server failed: {error}"))?;
     Ok("server stopped".to_string())
+}
+
+/// The Telegram bot: one loop reads people's messages (long polling), another
+/// tells chats what happened to their tasks. Both go on after errors, with a
+/// pause, and stop on SIGTERM or Ctrl-C.
+async fn telegram() -> Result<String, String> {
+    tracing_subscriber::fmt()
+        .json()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+    let names: Vec<String> = std::env::vars_os()
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .collect();
+    let mut problems: Vec<String> = server::gateway_admin::unsafe_server_env(
+        names
+            .iter()
+            .filter(|name| !name.eq_ignore_ascii_case("TELEGRAM_BOT_TOKEN"))
+            .cloned(),
+    );
+    if names.iter().any(|name| name == "GATEWAY_ADMIN_SECRET") {
+        problems.push("GATEWAY_ADMIN_SECRET: the Telegram bot must not hold this".to_string());
+    }
+    if !problems.is_empty() {
+        return Err(format!("unsafe environment: {}", problems.join("; ")));
+    }
+    let url = SecretString::from(
+        std::env::var("SERVER_DATABASE_URL").map_err(|_| "SERVER_DATABASE_URL is not set")?,
+    );
+    let origin =
+        std::env::var("SERVER_PUBLIC_ORIGIN").map_err(|_| "SERVER_PUBLIC_ORIGIN is not set")?;
+    let token = SecretString::from(
+        std::env::var("TELEGRAM_BOT_TOKEN").map_err(|_| "TELEGRAM_BOT_TOKEN is not set")?,
+    );
+    let api_url = std::env::var("TELEGRAM_API_URL")
+        .unwrap_or_else(|_| "https://api.telegram.org".to_string());
+    let api = std::sync::Arc::new(server::telegram::BotApi::new(&api_url, token)?);
+    let pool = PgPoolOptions::new()
+        .max_connections(4)
+        .acquire_timeout(Duration::from_secs(5))
+        .connect(url.expose_secret())
+        .await
+        .map_err(|error| format!("could not connect: {error}"))?;
+    let bot = std::sync::Arc::new(server::telegram::Bot::new(pool, &origin));
+
+    let username = api.username().await?;
+    bot.save_username(&username)
+        .await
+        .map_err(|_| "could not save the bot name")?;
+    tracing::info!(bot = %username, "telegram bot started");
+
+    let notifier = {
+        let (api, bot) = (std::sync::Arc::clone(&api), std::sync::Arc::clone(&bot));
+        tokio::spawn(async move {
+            loop {
+                if let Err(error) = bot.notify(&api).await {
+                    tracing::warn!(error = %error, "could not send task news");
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+        })
+    };
+    let reader = tokio::spawn(async move {
+        loop {
+            let offset = match bot.offset().await {
+                Ok(offset) => offset,
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    continue;
+                }
+            };
+            let updates = match api.updates(offset).await {
+                Ok(updates) => updates,
+                Err(error) => {
+                    tracing::warn!(error = %error, "could not read messages");
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    continue;
+                }
+            };
+            for update in updates {
+                // Saved first: a message that breaks the bot is not read again
+                // forever.
+                if bot.save_offset(update.update_id + 1).await.is_err() {
+                    break;
+                }
+                let Some(message) = update.message else {
+                    continue;
+                };
+                if let Some(answer) = bot.handle(&message).await {
+                    for piece in server::telegram::chunks(&answer) {
+                        if let Err(error) = api.send(message.chat.id, &piece).await {
+                            tracing::warn!(error = %error, "could not answer a message");
+                        }
+                    }
+                }
+            }
+        }
+    });
+    shutdown().await;
+    notifier.abort();
+    reader.abort();
+    Ok("telegram bot stopped".to_string())
 }
 
 async fn shutdown() {

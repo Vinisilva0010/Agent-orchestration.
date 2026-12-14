@@ -7,7 +7,9 @@
 //! vault master key.
 
 pub mod agent;
+pub mod builtin;
 pub mod gateway;
+pub mod profile;
 pub mod runner;
 pub mod sandbox;
 pub mod secrets_guard;

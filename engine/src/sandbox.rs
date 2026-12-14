@@ -32,9 +32,10 @@ impl SandboxClient {
         let run_url = base
             .join("/v1/run")
             .map_err(|_| "SANDBOX_URL is not a valid URL")?;
-        // reqwest is built without a bundled crypto backend; use ring, as the
-        // gateway does. Ignored if one is already installed.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        // reqwest is built without a bundled crypto backend. Use aws-lc-rs with
+        // the post-quantum hybrid key exchange (X25519MLKEM768) preferred, as
+        // every service does. Ignored if one is already installed.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let http = Client::builder()
             // A run is limited to 30 seconds inside the sandbox.
             .timeout(Duration::from_secs(90))

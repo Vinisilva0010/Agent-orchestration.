@@ -9,6 +9,7 @@ use axum::{
     routing::post,
 };
 use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
 
 use crate::{
     agents::{MAX_TASK_BUDGET_MICROS, valid_agent_id},
@@ -51,6 +52,17 @@ pub(crate) async fn agent_access(
     user: &CurrentUser,
     agent_id: &str,
 ) -> Result<AgentAccess, ApiError> {
+    access_for(&state.pool, user.id, user.role, agent_id).await
+}
+
+/// `agent_access` for a person known by id and role, as the Telegram bot
+/// knows them.
+pub(crate) async fn access_for(
+    pool: &PgPool,
+    user_id: i64,
+    role: &str,
+    agent_id: &str,
+) -> Result<AgentAccess, ApiError> {
     let hidden = AgentAccess {
         access: Access::Hidden,
         archived: false,
@@ -66,13 +78,13 @@ pub(crate) async fn agent_access(
          WHERE a.id = $1",
     )
     .bind(agent_id)
-    .bind(user.id)
-    .fetch_optional(&state.pool)
+    .bind(user_id)
+    .fetch_optional(pool)
     .await?;
     let Some((archived, task_budget_micros, level)) = row else {
         return Ok(hidden);
     };
-    let access = match (user.role, level.as_deref()) {
+    let access = match (role, level.as_deref()) {
         ("admin", _) => Access::Manage,
         (_, None) => Access::Hidden,
         _ if archived => Access::Hidden,
@@ -101,7 +113,7 @@ struct Requested {
     id: i64,
 }
 
-fn clean_task(task: &str) -> Result<String, ApiError> {
+pub(crate) fn clean_task(task: &str) -> Result<String, ApiError> {
     let task = task.trim();
     if task.is_empty() || task.chars().count() > MAX_TASK_CHARS || task.contains('\0') {
         return Err(ApiError::invalid("the task is 1 to 8000 characters"));
@@ -115,7 +127,38 @@ async fn start_task(
     Path(agent_id): Path<String>,
     Json(request): Json<NewTask>,
 ) -> Result<(StatusCode, Json<Requested>), ApiError> {
-    let agent = agent_access(&state, &user, &agent_id).await?;
+    let id = request_task(
+        &state.pool,
+        &format!("user:{}", user.id),
+        user.id,
+        user.role,
+        &agent_id,
+        &request.task,
+        request.budget_micros,
+        None,
+    )
+    .await?;
+    Ok((StatusCode::ACCEPTED, Json(Requested { id })))
+}
+
+/// Records a task request after every check: the person may use the agent,
+/// the agent is not archived, the text and budget are valid, and the person
+/// has fewer than the allowed requests waiting. Used by the web interface and
+/// by the Telegram bot, so both follow exactly the same rules. A task from
+/// Telegram also records its chat, in the same transaction, so the bot can
+/// tell the chat what happens. Returns the request id.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn request_task(
+    pool: &PgPool,
+    actor: &str,
+    user_id: i64,
+    role: &str,
+    agent_id: &str,
+    task: &str,
+    budget_micros: Option<i64>,
+    telegram_chat: Option<i64>,
+) -> Result<i64, ApiError> {
+    let agent = access_for(pool, user_id, role, agent_id).await?;
     match agent.access {
         Access::Hidden => return Err(ApiError::not_found()),
         Access::View => return Err(ApiError::not_allowed()),
@@ -127,29 +170,29 @@ async fn start_task(
             "the agent is archived and takes no new tasks",
         ));
     }
-    let task = clean_task(&request.task)?;
-    let budget = request.budget_micros.unwrap_or(agent.task_budget_micros);
+    let task = clean_task(task)?;
+    let budget = budget_micros.unwrap_or(agent.task_budget_micros);
     if !(1..=MAX_TASK_BUDGET_MICROS).contains(&budget) {
         return Err(ApiError::invalid(
             "the task budget is more than 0 and at most US$ 100",
         ));
     }
-    if budget > agent.task_budget_micros && user.role != "admin" {
+    if budget > agent.task_budget_micros && role != "admin" {
         return Err(ApiError::forbidden());
     }
 
-    let mut tx = state.pool.begin().await?;
-    set_actor(&mut tx, &format!("user:{}", user.id)).await?;
+    let mut tx = pool.begin().await?;
+    set_actor(&mut tx, actor).await?;
     // Two requests from the same person at once cannot both pass the limit.
     sqlx::query("SELECT pg_advisory_xact_lock($1, ($2 % 2147483647)::int)")
         .bind(PENDING_LOCK)
-        .bind(user.id)
+        .bind(user_id)
         .execute(&mut *tx)
         .await?;
     let pending: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM task_starts WHERE requested_by = $1 AND processed_at IS NULL",
     )
-    .bind(user.id)
+    .bind(user_id)
     .fetch_one(&mut *tx)
     .await?;
     if pending >= MAX_PENDING_PER_PERSON {
@@ -159,14 +202,21 @@ async fn start_task(
         "INSERT INTO task_starts (agent_id, task, budget_micros, requested_by) \
          VALUES ($1, $2, $3, $4) RETURNING id",
     )
-    .bind(&agent_id)
+    .bind(agent_id)
     .bind(task)
     .bind(budget)
-    .bind(user.id)
+    .bind(user_id)
     .fetch_one(&mut *tx)
     .await?;
+    if let Some(chat_id) = telegram_chat {
+        sqlx::query("INSERT INTO telegram_tasks (task_start_id, chat_id) VALUES ($1, $2)")
+            .bind(id)
+            .bind(chat_id)
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
-    Ok((StatusCode::ACCEPTED, Json(Requested { id })))
+    Ok(id)
 }
 
 impl ApiError {

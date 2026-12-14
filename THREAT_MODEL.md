@@ -148,6 +148,37 @@ Rules:
   limit.
 - After a tier change, reasoning blocks produced by the previous model are
   not sent to the new one; the saved history keeps them.
+- Agent builder (Phase 6): administrators set each agent's instructions,
+  tools, extra approvals, step limit (1 to 30) and highest fallback tier. The
+  server accepts only tool names from the shared catalog (`protocol::catalog`),
+  which a test keeps equal to the engine's tools. Instructions are sent after
+  the fixed safety rules, inside `<agent_instructions>` tags, and say they never
+  override them; administrators are trusted, but the rules still come first.
+  An administrator can add approval to a reversible tool but cannot remove it
+  from an irreversible one. The engine reads the agent's settings every time
+  it builds a run, so a tool taken away cannot run even in a run that was
+  already waiting. Every change, instructions included, is in the audit log
+  with the administrator who made it. Members with "manage" access cannot
+  change any of it.
+- Conversations (Phase 7): a finished run takes a person's new message as a
+  `message` request; the engine adds it and drives the same run, so the run's
+  budget, tools and approvals still apply. Only people who may use the agent
+  send one, one at a time. Like task text, the message text is not copied
+  into the audit log (SHA-256 and length only).
+- Telegram (Phase 7): `server telegram` is the only process with the bot
+  token; `server serve` and the engine refuse it. The token is only in request
+  URLs, never in errors (`without_url`), logs or Debug output. A chat is linked
+  with a one-time code (8 symbols, 40 bits, SHA-256 stored, 10 minutes, single
+  use, replaced by a newer code); a chat gets five wrong codes per hour. The bot
+  answers only linked private chats, checks the person (active, role,
+  permission, archived agent, pending limit) on every message with the same
+  functions as the web interface, and sends plain text so model output cannot
+  add formatting or links that look like the workspace's. Approvals and budget
+  raises are never decided on Telegram; the bot sends a workspace link
+  (ASI09). News of a task goes only to the chat that asked, and only while it
+  is still linked to the same person. Linking and unlinking are audited. The
+  bot uses the server's database role, since it does what the server does on a
+  person's behalf.
 - Each run gets a fixed tool subset (`ToolRegistry::only`); tools outside it
   cannot be called even if the model asks for them, and the subset never
   changes mid-run, so the cached prefix stays byte-identical (tested).

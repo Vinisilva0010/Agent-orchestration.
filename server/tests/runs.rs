@@ -321,3 +321,104 @@ async fn budget_is_for_administrators_and_cancelling_needs_manage(pool: PgPool) 
         StatusCode::ACCEPTED
     );
 }
+
+const DONE_RUN: &str = "run_00000000000000000000000000000d0e";
+
+#[sqlx::test(migrations = false)]
+async fn people_who_may_use_the_agent_answer_a_finished_run_once_and_the_text_stays_out_of_the_audit_log(
+    pool: PgPool,
+) {
+    let t = setup(&pool).await;
+    sqlx::query(
+        "INSERT INTO engine_runs (id, agent_id, tier, budget_micros, status, state) \
+         VALUES ($1, 'support', 'small', 100, 'completed', $2::jsonb)",
+    )
+    .bind(DONE_RUN)
+    .bind(r#"{"messages": [{"role": "user", "content": [{"type": "text", "text": "oi"}]}], "final_text": "olá"}"#)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let alice = sign_in(&t.app, "alice@example.com").await;
+    let vera = sign_in(&t.app, "vera@example.com").await;
+    let bob = sign_in(&t.app, "bob@example.com").await;
+    let uri = format!("/api/runs/{DONE_RUN}/messages");
+    let secret_text = "meu CPF é 123 e quero o resumo";
+    let body = json!({ "text": secret_text });
+
+    for (who, cookie) in [("viewer", &vera), ("no permission", &bob)] {
+        let (status, _, _) =
+            call(&t.app, Method::POST, &uri, Some(cookie), Some(body.clone())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{who}");
+    }
+    let (status, _, _) = call(
+        &t.app,
+        Method::POST,
+        &format!("/api/runs/{RUN}/messages"),
+        Some(&alice),
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CONFLICT,
+        "a waiting run takes no message"
+    );
+    let (status, _, _) = call(
+        &t.app,
+        Method::POST,
+        &uri,
+        Some(&alice),
+        Some(json!({ "text": "  " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (_, _, detail) = call(
+        &t.app,
+        Method::GET,
+        &format!("/api/runs/{DONE_RUN}"),
+        Some(&alice),
+        None,
+    )
+    .await;
+    let detail: Value = serde_json::from_str(&detail).unwrap();
+    assert_eq!(detail["can_reply"], true);
+    let (_, _, detail) = call(
+        &t.app,
+        Method::GET,
+        &format!("/api/runs/{DONE_RUN}"),
+        Some(&vera),
+        None,
+    )
+    .await;
+    let detail: Value = serde_json::from_str(&detail).unwrap();
+    assert_eq!(detail["can_reply"], false);
+
+    let (status, _, _) = call(&t.app, Method::POST, &uri, Some(&alice), Some(body.clone())).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let (status, _, _) = call(&t.app, Method::POST, &uri, Some(&alice), Some(body)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "one waiting message per run");
+    let (_, _, detail) = call(
+        &t.app,
+        Method::GET,
+        &format!("/api/runs/{DONE_RUN}"),
+        Some(&alice),
+        None,
+    )
+    .await;
+    let detail: Value = serde_json::from_str(&detail).unwrap();
+    assert_eq!(detail["can_reply"], false);
+    assert_eq!(detail["reply_pending"], true);
+
+    // The engine gets the text; the permanent audit log only its fingerprint.
+    let store = RunStore::new(pool.clone());
+    let request = store.claim_request().await.unwrap().unwrap();
+    assert_eq!(request.kind, "message");
+    assert_eq!(request.payload["text"], secret_text);
+    let audit: Vec<String> = sqlx::query_scalar("SELECT row_to_json(e)::text FROM audit_events e")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(audit.iter().any(|event| event.contains("text_sha256")));
+    assert!(audit.iter().all(|event| !event.contains("CPF")));
+}
