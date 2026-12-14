@@ -56,9 +56,10 @@ impl GatewayAdmin {
         if secret.expose_secret().chars().count() < 32 {
             return Err("GATEWAY_ADMIN_SECRET must have at least 32 characters".to_string());
         }
-        // reqwest is built without a bundled crypto backend; use ring, as the
-        // gateway and the engine do. Ignored if one is already installed.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        // reqwest is built without a bundled crypto backend. Use aws-lc-rs with
+        // the post-quantum hybrid key exchange (X25519MLKEM768) preferred, as
+        // every service does. Ignored if one is already installed.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let http = Client::builder()
             .timeout(Duration::from_secs(15))
             .connect_timeout(Duration::from_secs(5))
