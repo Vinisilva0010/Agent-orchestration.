@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
+pub mod catalog;
+
 /// Upper bound for output tokens accepted from callers.
 pub const MAX_OUTPUT_TOKENS_LIMIT: u32 = 32_768;
 

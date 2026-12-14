@@ -10,7 +10,10 @@ use secrecy::{ExposeSecret, SecretString};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use thiserror::Error;
 
-use crate::agent::{RunState, ToolCall, ToolOutcome, UNKNOWN_OUTCOME};
+use crate::{
+    agent::{RunState, ToolCall, ToolOutcome, UNKNOWN_OUTCOME},
+    profile::AgentProfile,
+};
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum StoreError {
@@ -48,6 +51,9 @@ pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
     migrator.set_ignore_missing(true);
     migrator.run(pool).await
 }
+
+/// instructions, tools, approval_tools, max_steps, escalate_to
+type ProfileRow = (String, Vec<String>, Vec<String>, i32, Option<String>);
 
 fn tier_from(value: &str) -> Result<ModelTier, StoreError> {
     match value {
@@ -137,6 +143,29 @@ impl RunStore {
             version,
             state: serde_json::from_str(&state).map_err(|_| StoreError::Invalid("state"))?,
         })
+    }
+
+    /// What the agent builder set for an agent. `None` when the agent is not
+    /// in the workspace (runs started from the command line).
+    pub async fn agent_profile(&self, agent_id: &str) -> Result<Option<AgentProfile>, StoreError> {
+        let row: Option<ProfileRow> = sqlx::query_as(
+            "SELECT instructions, tools, approval_tools, max_steps, escalate_to \
+             FROM agents WHERE id = $1",
+        )
+        .bind(agent_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_error)?;
+        let Some((instructions, tools, approval_tools, max_steps, escalate_to)) = row else {
+            return Ok(None);
+        };
+        Ok(Some(AgentProfile {
+            instructions,
+            tools,
+            approval_tools,
+            max_steps: u32::try_from(max_steps).map_err(|_| StoreError::Invalid("max_steps"))?,
+            escalate_to: escalate_to.as_deref().map(tier_from).transpose()?,
+        }))
     }
 
     /// Saves a new state if the run still has the version that was read.
