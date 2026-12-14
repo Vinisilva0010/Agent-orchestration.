@@ -20,7 +20,19 @@ use crate::{
     http::{ApiError, AppState, CurrentUser, set_actor},
 };
 
-const PROVIDERS: [&str; 3] = ["anthropic", "openai", "gemini"];
+/// Must match `CredentialProvider` in the gateway.
+const PROVIDERS: [&str; 10] = [
+    "anthropic",
+    "openai",
+    "gemini",
+    "deepseek",
+    "qwen",
+    "kimi",
+    "glm",
+    "minimax",
+    "openrouter",
+    "compatible",
+];
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
@@ -73,7 +85,7 @@ fn check_provider(provider: &str) -> Result<(), ApiError> {
         Ok(())
     } else {
         Err(ApiError::invalid(
-            "provider must be anthropic, openai or gemini",
+            "provider must be anthropic, openai, gemini, deepseek, qwen, kimi, glm, minimax, openrouter or compatible",
         ))
     }
 }
@@ -216,4 +228,19 @@ async fn set_agent_budget(
 async fn usage(State(state): State<AppState>, user: CurrentUser) -> Result<Json<Value>, ApiError> {
     require_admin(&user)?;
     Ok(Json(gateway(&state)?.usage().await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_every_gateway_key_slot_and_nothing_else() {
+        for provider in PROVIDERS {
+            assert!(check_provider(provider).is_ok(), "{provider}");
+        }
+        for unknown in ["mistral", "", "DeepSeek", "openai "] {
+            assert!(check_provider(unknown).is_err(), "{unknown:?}");
+        }
+    }
 }

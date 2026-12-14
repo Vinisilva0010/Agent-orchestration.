@@ -6,7 +6,12 @@ use secrecy::SecretString;
 use thiserror::Error;
 
 use crate::{
-    pricing::parse_usd_to_micros, provider::gemini::TierModels, vault::validate_master_key,
+    pricing::parse_usd_to_micros,
+    provider::{
+        chat::{ChatModel, ChatModels, ChatService, ChatSettings, validate_base_url},
+        gemini::TierModels,
+    },
+    vault::validate_master_key,
 };
 
 /// Default bind address. Loopback only: the gateway must not be reachable from
@@ -24,6 +29,8 @@ pub enum ProviderKind {
     Gemini,
     Anthropic,
     OpenAi,
+    /// A service that speaks the OpenAI Chat Completions format.
+    Chat(ChatService),
 }
 
 #[derive(Debug)]
@@ -44,6 +51,9 @@ pub struct Config {
     pub provider: ProviderKind,
     /// Gemini model used for each tier.
     pub gemini_models: TierModels,
+    /// Endpoint, models and prices of a Chat Completions service. Present
+    /// exactly when `provider` is [`ProviderKind::Chat`].
+    pub chat: Option<ChatSettings>,
 }
 
 /// Raw values as read from the environment.
@@ -59,6 +69,13 @@ pub struct RawConfig {
     pub gemini_model_small: Option<String>,
     pub gemini_model_standard: Option<String>,
     pub gemini_model_large: Option<String>,
+    pub chat_base_url: Option<String>,
+    pub chat_model_small: Option<String>,
+    pub chat_model_standard: Option<String>,
+    pub chat_model_large: Option<String>,
+    pub chat_price_small: Option<String>,
+    pub chat_price_standard: Option<String>,
+    pub chat_price_large: Option<String>,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -87,10 +104,30 @@ pub enum ConfigError {
     MissingMasterKey,
     #[error("GATEWAY_MASTER_KEY must be 32 bytes encoded in base64")]
     InvalidMasterKey,
-    #[error("GATEWAY_PROVIDER must be mock, gemini, anthropic or openai, got: {0}")]
+    #[error(
+        "GATEWAY_PROVIDER must be mock, gemini, anthropic, openai, deepseek, qwen, kimi, glm, minimax, openrouter or compatible, got: {0}"
+    )]
     InvalidProvider(String),
     #[error("unknown Gemini model (not in the price catalog): {0}")]
     UnknownGeminiModel(String),
+    #[error("GATEWAY_CHAT_BASE_URL is required when GATEWAY_PROVIDER is compatible")]
+    MissingChatBaseUrl,
+    #[error("GATEWAY_CHAT_BASE_URL {0}")]
+    InvalidChatBaseUrl(String),
+    #[error(
+        "GATEWAY_CHAT_MODEL_STANDARD and GATEWAY_CHAT_PRICE_STANDARD are required for this provider"
+    )]
+    MissingChatModel,
+    #[error("GATEWAY_CHAT_MODEL_{tier} is set without GATEWAY_CHAT_PRICE_{tier}")]
+    MissingChatPrice { tier: &'static str },
+    #[error("GATEWAY_CHAT_PRICE_{tier} is set without GATEWAY_CHAT_MODEL_{tier}")]
+    ChatPriceWithoutModel { tier: &'static str },
+    #[error("GATEWAY_CHAT_MODEL_{tier} or GATEWAY_CHAT_PRICE_{tier}: {reason}")]
+    InvalidChatModel { tier: &'static str, reason: String },
+    #[error(
+        "GATEWAY_CHAT_* settings are set but GATEWAY_PROVIDER is not a Chat Completions service"
+    )]
+    UnusedChatSettings,
 }
 
 impl Config {
@@ -109,6 +146,13 @@ impl Config {
             gemini_model_small: std::env::var("GATEWAY_GEMINI_MODEL_SMALL").ok(),
             gemini_model_standard: std::env::var("GATEWAY_GEMINI_MODEL_STANDARD").ok(),
             gemini_model_large: std::env::var("GATEWAY_GEMINI_MODEL_LARGE").ok(),
+            chat_base_url: std::env::var("GATEWAY_CHAT_BASE_URL").ok(),
+            chat_model_small: std::env::var("GATEWAY_CHAT_MODEL_SMALL").ok(),
+            chat_model_standard: std::env::var("GATEWAY_CHAT_MODEL_STANDARD").ok(),
+            chat_model_large: std::env::var("GATEWAY_CHAT_MODEL_LARGE").ok(),
+            chat_price_small: std::env::var("GATEWAY_CHAT_PRICE_SMALL").ok(),
+            chat_price_standard: std::env::var("GATEWAY_CHAT_PRICE_STANDARD").ok(),
+            chat_price_large: std::env::var("GATEWAY_CHAT_PRICE_LARGE").ok(),
         })
     }
 
@@ -119,6 +163,22 @@ impl Config {
         let bind = bind_text
             .parse()
             .map_err(|_| ConfigError::InvalidBind(bind_text.to_string()))?;
+
+        let provider = match raw.provider.as_deref().map(str::trim) {
+            None | Some("mock") => ProviderKind::Mock,
+            Some("gemini") => ProviderKind::Gemini,
+            Some("anthropic") => ProviderKind::Anthropic,
+            Some("openai") => ProviderKind::OpenAi,
+            Some(other) => match ChatService::parse(other) {
+                Some(service) => ProviderKind::Chat(service),
+                None => return Err(ConfigError::InvalidProvider(other.to_string())),
+            },
+        };
+        let chat = match provider {
+            ProviderKind::Chat(service) => Some(chat_settings(service, &raw)?),
+            _ if raw.has_chat_settings() => return Err(ConfigError::UnusedChatSettings),
+            _ => None,
+        };
 
         let secret = raw.issuer_secret.ok_or(ConfigError::MissingIssuerSecret)?;
         let admin_secret = raw.admin_secret.ok_or(ConfigError::MissingAdminSecret)?;
@@ -151,14 +211,6 @@ impl Config {
         let master_key = raw.master_key.ok_or(ConfigError::MissingMasterKey)?;
         validate_master_key(&master_key).map_err(|_| ConfigError::InvalidMasterKey)?;
 
-        let provider = match raw.provider.as_deref().map(str::trim) {
-            None | Some("mock") => ProviderKind::Mock,
-            Some("gemini") => ProviderKind::Gemini,
-            Some("anthropic") => ProviderKind::Anthropic,
-            Some("openai") => ProviderKind::OpenAi,
-            Some(other) => return Err(ConfigError::InvalidProvider(other.to_string())),
-        };
-
         let gemini_models = TierModels::from_ids(
             raw.gemini_model_small.as_deref(),
             raw.gemini_model_standard.as_deref(),
@@ -175,8 +227,85 @@ impl Config {
             master_key: SecretString::from(master_key),
             provider,
             gemini_models,
+            chat,
         })
     }
+}
+
+/// `None` and blank values count as not set.
+fn set(value: Option<&String>) -> Option<&str> {
+    value
+        .map(|text| text.trim())
+        .filter(|text| !text.is_empty())
+}
+
+impl RawConfig {
+    fn has_chat_settings(&self) -> bool {
+        [
+            &self.chat_base_url,
+            &self.chat_model_small,
+            &self.chat_model_standard,
+            &self.chat_model_large,
+            &self.chat_price_small,
+            &self.chat_price_standard,
+            &self.chat_price_large,
+        ]
+        .into_iter()
+        .any(|value| set(value.as_ref()).is_some())
+    }
+}
+
+/// Small and large fall back to the standard model and price when neither is
+/// set. A model always needs its own price, and a price its own model, so a
+/// half-written setting is refused instead of guessed.
+fn chat_settings(service: ChatService, raw: &RawConfig) -> Result<ChatSettings, ConfigError> {
+    let base_url = match set(raw.chat_base_url.as_ref()) {
+        Some(url) => validate_base_url(url, false).map_err(ConfigError::InvalidChatBaseUrl)?,
+        None => service
+            .default_base_url()
+            .ok_or(ConfigError::MissingChatBaseUrl)?
+            .to_string(),
+    };
+
+    let tier = |tier: &'static str, model: Option<&String>, price: Option<&String>| match (
+        set(model),
+        set(price),
+    ) {
+        (Some(model), Some(price)) => ChatModel::parse(model, price)
+            .map(Some)
+            .map_err(|reason| ConfigError::InvalidChatModel { tier, reason }),
+        (Some(_), None) => Err(ConfigError::MissingChatPrice { tier }),
+        (None, Some(_)) => Err(ConfigError::ChatPriceWithoutModel { tier }),
+        (None, None) => Ok(None),
+    };
+    let standard = tier(
+        "STANDARD",
+        raw.chat_model_standard.as_ref(),
+        raw.chat_price_standard.as_ref(),
+    )?
+    .ok_or(ConfigError::MissingChatModel)?;
+    let small = tier(
+        "SMALL",
+        raw.chat_model_small.as_ref(),
+        raw.chat_price_small.as_ref(),
+    )?
+    .unwrap_or_else(|| standard.clone());
+    let large = tier(
+        "LARGE",
+        raw.chat_model_large.as_ref(),
+        raw.chat_price_large.as_ref(),
+    )?
+    .unwrap_or_else(|| standard.clone());
+
+    Ok(ChatSettings {
+        service,
+        base_url,
+        models: ChatModels {
+            small,
+            standard,
+            large,
+        },
+    })
 }
 
 #[cfg(test)]
@@ -203,6 +332,22 @@ mod tests {
             gemini_model_small: None,
             gemini_model_standard: None,
             gemini_model_large: None,
+            chat_base_url: None,
+            chat_model_small: None,
+            chat_model_standard: None,
+            chat_model_large: None,
+            chat_price_small: None,
+            chat_price_standard: None,
+            chat_price_large: None,
+        }
+    }
+
+    fn chat(provider: &str) -> RawConfig {
+        RawConfig {
+            provider: Some(provider.to_string()),
+            chat_model_standard: Some("deepseek-v4-flash".to_string()),
+            chat_price_standard: Some("0.27,1.1,0.07".to_string()),
+            ..valid()
         }
     }
 
@@ -327,6 +472,9 @@ mod tests {
         .unwrap();
         assert_eq!(openai.provider, ProviderKind::OpenAi);
 
+        let deepseek = Config::from_raw(chat("deepseek")).unwrap();
+        assert_eq!(deepseek.provider, ProviderKind::Chat(ChatService::DeepSeek));
+
         let unknown = Config::from_raw(RawConfig {
             provider: Some("mistral".to_string()),
             ..valid()
@@ -346,6 +494,120 @@ mod tests {
             error,
             ConfigError::UnknownGeminiModel("gemini-9-unknown".to_string())
         );
+    }
+
+    #[test]
+    fn chat_services_use_their_endpoint_and_the_standard_model_for_every_tier() {
+        let config = Config::from_raw(chat("kimi")).unwrap();
+        let settings = config.chat.unwrap();
+        assert_eq!(settings.service, ChatService::Kimi);
+        assert_eq!(settings.base_url, "https://api.moonshot.ai/v1");
+        assert_eq!(settings.models.standard.id, "deepseek-v4-flash");
+        assert_eq!(settings.models.standard.price.input, 270_000);
+        assert_eq!(settings.models.small, settings.models.standard);
+        assert_eq!(settings.models.large, settings.models.standard);
+        assert!(Config::from_raw(valid()).unwrap().chat.is_none());
+    }
+
+    #[test]
+    fn chat_tiers_can_have_their_own_model_and_price() {
+        let config = Config::from_raw(RawConfig {
+            chat_model_large: Some("deepseek-v4-pro".to_string()),
+            chat_price_large: Some("1.74,3.48".to_string()),
+            chat_base_url: Some("https://proxy.example.com/v1/".to_string()),
+            ..chat("deepseek")
+        })
+        .unwrap();
+        let settings = config.chat.unwrap();
+        assert_eq!(settings.base_url, "https://proxy.example.com/v1");
+        assert_eq!(settings.models.large.id, "deepseek-v4-pro");
+        assert_eq!(settings.models.large.price.output, 3_480_000);
+        assert_eq!(settings.models.small.id, "deepseek-v4-flash");
+    }
+
+    #[test]
+    fn compatible_needs_a_base_url() {
+        assert_eq!(
+            Config::from_raw(chat("compatible")).unwrap_err(),
+            ConfigError::MissingChatBaseUrl
+        );
+        let config = Config::from_raw(RawConfig {
+            chat_base_url: Some("https://llm.example.com/v1".to_string()),
+            ..chat("compatible")
+        })
+        .unwrap();
+        assert_eq!(config.chat.unwrap().base_url, "https://llm.example.com/v1");
+    }
+
+    #[test]
+    fn refuses_incomplete_or_invalid_chat_settings() {
+        let cases = [
+            (
+                RawConfig {
+                    chat_model_standard: None,
+                    ..chat("qwen")
+                },
+                ConfigError::ChatPriceWithoutModel { tier: "STANDARD" },
+            ),
+            (
+                RawConfig {
+                    chat_price_standard: None,
+                    ..chat("qwen")
+                },
+                ConfigError::MissingChatPrice { tier: "STANDARD" },
+            ),
+            (
+                RawConfig {
+                    chat_model_standard: None,
+                    chat_price_standard: None,
+                    ..chat("qwen")
+                },
+                ConfigError::MissingChatModel,
+            ),
+            (
+                RawConfig {
+                    chat_model_small: Some("qwen-flash".to_string()),
+                    ..chat("qwen")
+                },
+                ConfigError::MissingChatPrice { tier: "SMALL" },
+            ),
+            (
+                RawConfig {
+                    chat_price_large: Some("1,2".to_string()),
+                    ..chat("qwen")
+                },
+                ConfigError::ChatPriceWithoutModel { tier: "LARGE" },
+            ),
+            (
+                RawConfig {
+                    chat_base_url: Some("http://api.example.com/v1".to_string()),
+                    ..chat("glm")
+                },
+                ConfigError::InvalidChatBaseUrl("must start with https://".to_string()),
+            ),
+            (
+                RawConfig {
+                    chat_model_standard: Some("mock".to_string()),
+                    ..valid()
+                },
+                ConfigError::UnusedChatSettings,
+            ),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(Config::from_raw(raw).unwrap_err(), expected);
+        }
+        let bad_price = Config::from_raw(RawConfig {
+            chat_price_standard: Some("free".to_string()),
+            ..chat("minimax")
+        })
+        .unwrap_err();
+        assert!(matches!(
+            bad_price,
+            ConfigError::InvalidChatModel {
+                tier: "STANDARD",
+                ..
+            }
+        ));
     }
 
     #[test]

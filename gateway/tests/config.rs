@@ -13,9 +13,7 @@ fn raw(admin_secret: Option<String>) -> RawConfig {
         database_url: Some("postgres://u:p@127.0.0.1:5432/db".to_string()),
         master_key: Some(STANDARD.encode([9u8; 32])),
         provider: None,
-        gemini_model_small: None,
-        gemini_model_standard: None,
-        gemini_model_large: None,
+        ..RawConfig::default()
     }
 }
 

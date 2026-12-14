@@ -36,7 +36,7 @@ See [THREAT_MODEL.md](THREAT_MODEL.md) for the full model and
 
 | Part | What it does |
 |------|--------------|
-| `gateway` | Vault for provider keys, budgets and usage, model calls (Anthropic, OpenAI, Gemini and a mock provider for tests). |
+| `gateway` | Vault for provider keys, budgets and usage, model calls (Anthropic, OpenAI, Gemini, services with the OpenAI Chat Completions format such as DeepSeek, Qwen, Kimi, GLM, MiniMax and OpenRouter, and a mock provider for tests). |
 | `server` | Accounts, sessions, roles, per-agent permissions and the HTTP API the web interface uses. Also applies all database migrations. |
 | `engine` | Runs agents: model calls through the gateway, tools, approvals, budget stops. `engine worker` processes requests made in the web interface. |
 | `sandbox` | Runs Python in a locked-down container: no network, read-only, no capabilities, memory, CPU, process and time limits. |
@@ -62,6 +62,51 @@ not technical:
 The pages run under a strict Content Security Policy with a per-request nonce;
 sessions are `__Host-` cookies (Secure, HttpOnly, SameSite=Strict) checked by
 the Rust server on every request.
+
+## Model providers
+
+One provider is active per installation, chosen with `GATEWAY_PROVIDER`.
+Keys of several providers can be stored at once in **Configurações**.
+
+| `GATEWAY_PROVIDER` | Service | Default endpoint |
+|---|---|---|
+| `anthropic` | Claude (Messages API) | `https://api.anthropic.com` |
+| `openai` | GPT (Responses API) | `https://api.openai.com` |
+| `gemini` | Gemini | Google Generative Language API |
+| `deepseek` | DeepSeek | `https://api.deepseek.com` |
+| `qwen` | Qwen (Alibaba Model Studio, Singapore) | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` |
+| `kimi` | Kimi (Moonshot, global) | `https://api.moonshot.ai/v1` |
+| `glm` | GLM (Z.ai, global) | `https://api.z.ai/api/paas/v4` |
+| `minimax` | MiniMax (global) | `https://api.minimax.io/v1` |
+| `openrouter` | OpenRouter | `https://openrouter.ai/api/v1` |
+| `compatible` | Any other service with the Chat Completions format | set `GATEWAY_CHAT_BASE_URL` |
+
+Anthropic, OpenAI and Gemini have built-in model and price lists. The
+Chat Completions services change models and prices often, so for them the
+operator sets the model of each tier and its price, copied from the
+service's price page, in US dollars per million tokens:
+
+```bash
+GATEWAY_PROVIDER=deepseek
+GATEWAY_CHAT_MODEL_STANDARD=deepseek-v4-flash
+GATEWAY_CHAT_PRICE_STANDARD=<input>,<output>,<cached_input>
+# Optional; small and large use the standard model when not set.
+GATEWAY_CHAT_MODEL_LARGE=deepseek-v4-pro
+GATEWAY_CHAT_PRICE_LARGE=<input>,<output>,<cached_input>
+# Optional for the named services (China-region accounts, a proxy); https only.
+GATEWAY_CHAT_BASE_URL=https://api.deepseek.com
+```
+
+The gateway refuses to start when a model has no price, a price has no model,
+or the base URL is not plain https (no user name, password, query or
+fragment). Spending is never under-counted: cached input is read from the
+fields each service uses, and a reply without usage is billed as if the whole
+request was read and the whole output limit was used. Reasoning returned in
+`reasoning_content` is sent back on later turns of the same service, which
+DeepSeek and Kimi need during tool calls in thinking mode.
+
+These services are tested against a local fake server only; no paid key was
+used.
 
 ## Requirements
 
@@ -183,7 +228,7 @@ docs/ working notes
 
 - [x] Phases 1 to 3: gateway, engine and sandbox, with the attack suite
 - [x] Phase 4: web interface
-- [ ] Phase 5: more model providers, including any OpenAI-compatible API
+- [x] Phase 5: more model providers, including any OpenAI-compatible API
       (DeepSeek, Qwen, Kimi, GLM, MiniMax, OpenRouter), with per-model prices
 - [ ] Phase 6: agent builder: instructions, model, tools, approvals and
       permissions per agent

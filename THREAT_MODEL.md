@@ -7,7 +7,7 @@ Reference: OWASP Top 10 for Agentic Applications 2026 (ASI01–ASI10).
 
 | Asset | Why it matters |
 |---|---|
-| Provider API keys (Anthropic, OpenAI, Google) | Theft enables unbounded spending on the customer's account |
+| Provider API keys (Anthropic, OpenAI, Google, and Chat Completions services such as DeepSeek, Qwen, Kimi, GLM, MiniMax, OpenRouter) | Theft enables unbounded spending on the customer's account |
 | Channel credentials (Telegram bot token, future connectors) | Theft allows impersonating the workspace to its users |
 | Company data reachable by agents (files, databases, messages) | Confidentiality and integrity of the customer's business |
 | Spending budget | Uncontrolled agent loops can exhaust it within hours |
@@ -79,6 +79,14 @@ Rules:
   and written tokens, GPT-6 accepts reasoning effort `low`, and the GPT-6 reasoning
   item shape. Until then the long-prompt surcharge is applied above 272k tokens so
   spending is over-counted rather than under-counted.
+- Chat Completions services (DeepSeek, Qwen, Kimi, GLM, MiniMax, OpenRouter and
+  `compatible`) are tested only against a local fake server. Their prices are set by
+  the operator, so a wrong price in the configuration means wrong spending limits;
+  the gateway refuses to start without a price but cannot check that it is current.
+  Each service has its own data-use terms and data location (several are in China);
+  check them before sending company data. A `compatible` base URL receives the
+  stored key, so only a trusted https endpoint may be configured; redirects are
+  never followed.
 - Free-tier Gemini keys let Google use prompts and responses to improve its products,
   with human review. Free tier is for development only; never send company data.
 - Master key rotation is not implemented yet. Ciphertexts carry a key_version so a

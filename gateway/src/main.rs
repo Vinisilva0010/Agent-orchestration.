@@ -5,8 +5,8 @@ use gateway::{
     budget::Ledger,
     config::{Config, ProviderKind},
     provider::{
-        Provider, anthropic::AnthropicProvider, gemini::GeminiProvider, mock::MockProvider,
-        openai::OpenAiProvider,
+        Provider, anthropic::AnthropicProvider, chat::ChatProvider, gemini::GeminiProvider,
+        mock::MockProvider, openai::OpenAiProvider,
     },
     tokens::TokenStore,
     vault::Vault,
@@ -42,6 +42,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ProviderKind::Anthropic => {
             tracing::info!("using the Anthropic provider");
             Arc::new(AnthropicProvider::new(Arc::clone(&vault))?)
+        }
+        ProviderKind::Chat(service) => {
+            let settings = config
+                .chat
+                .clone()
+                .ok_or("Chat Completions settings are missing")?;
+            tracing::info!(
+                provider = service.as_str(),
+                base_url = %settings.base_url,
+                small = %settings.models.small.id,
+                standard = %settings.models.standard.id,
+                large = %settings.models.large.id,
+                "using a Chat Completions provider"
+            );
+            Arc::new(ChatProvider::new(Arc::clone(&vault), settings)?)
         }
         ProviderKind::Gemini => {
             let [small, standard, large] = config.gemini_models.ids();
