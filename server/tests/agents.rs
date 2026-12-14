@@ -374,3 +374,207 @@ async fn agent_changes_are_audited_with_the_person(pool: PgPool) {
         "{changed}"
     );
 }
+
+#[sqlx::test(migrations = false)]
+async fn the_builder_saves_instructions_tools_and_approvals(pool: PgPool) {
+    let setup = setup(&pool).await;
+    let mut body = agent("analyst", "Analista");
+    body["instructions"] = json!("  Responda em português e mostre as contas.  ");
+    // Out of catalog order on purpose; the irreversible tool in the approval
+    // list is dropped, since it always asks.
+    body["tools"] = json!(["archive_report", "get_time"]);
+    body["approval_tools"] = json!(["get_time", "archive_report"]);
+    body["max_steps"] = json!(12);
+    body["tier"] = json!("small");
+    body["escalate_to"] = json!("standard");
+    let (status, _) = call(
+        &setup.app,
+        Method::POST,
+        "/api/agents",
+        &setup.admin,
+        Some(body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, detail) = call(
+        &setup.app,
+        Method::GET,
+        "/api/agents/analyst",
+        &setup.admin,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(detail["display_name"], "Analista");
+    assert_eq!(
+        detail["settings"],
+        json!({
+            "instructions": "Responda em português e mostre as contas.",
+            "tools": ["get_time", "archive_report"],
+            "approval_tools": ["get_time"],
+            "max_steps": 12,
+            "escalate_to": "standard",
+        })
+    );
+
+    // Taking a tool away also removes its approval; null removes escalation.
+    let (status, _) = call(
+        &setup.app,
+        Method::PATCH,
+        "/api/agents/analyst",
+        &setup.admin,
+        Some(json!({ "tools": ["archive_report"], "escalate_to": null })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, detail) = call(
+        &setup.app,
+        Method::GET,
+        "/api/agents/analyst",
+        &setup.admin,
+        None,
+    )
+    .await;
+    assert_eq!(detail["settings"]["tools"], json!(["archive_report"]));
+    assert_eq!(detail["settings"]["approval_tools"], json!([]));
+    assert_eq!(detail["settings"]["escalate_to"], Value::Null);
+    assert_eq!(detail["settings"]["max_steps"], 12);
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_builder_refuses_what_the_engine_could_not_honour(pool: PgPool) {
+    let setup = setup(&pool).await;
+    for (field, value) in [
+        ("tools", json!(["send_money"])),
+        ("tools", json!(["get_time", "get_time"])),
+        ("approval_tools", json!(["run_python"])),
+        ("max_steps", json!(0)),
+        ("max_steps", json!(31)),
+        ("escalate_to", json!("standard")),
+        ("escalate_to", json!("huge")),
+        ("instructions", json!("a".repeat(8001))),
+    ] {
+        let mut body = agent("bad", "Ruim");
+        body["tools"] = json!(["get_time"]);
+        body[field] = value.clone();
+        let (status, error) = call(
+            &setup.app,
+            Method::POST,
+            "/api/agents",
+            &setup.admin,
+            Some(body),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{field} = {value}: {error}"
+        );
+    }
+
+    // A tier change that would leave the escalation below the agent's model.
+    create(&setup, "support", "Suporte").await;
+    let (status, _) = call(
+        &setup.app,
+        Method::PATCH,
+        "/api/agents/support",
+        &setup.admin,
+        Some(json!({ "escalate_to": "large" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = call(
+        &setup.app,
+        Method::PATCH,
+        "/api/agents/support",
+        &setup.admin,
+        Some(json!({ "tier": "large" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, _) = call(
+        &setup.app,
+        Method::PATCH,
+        "/api/agents/support",
+        &setup.admin,
+        Some(json!({ "tier": "large", "escalate_to": null })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Members cannot change what an agent may do, even with manage access.
+    as_test(
+        &pool,
+        "INSERT INTO agent_permissions (user_id, agent_id, level) VALUES ($1, 'support', 'manage')",
+        Some(setup.alice_id),
+    )
+    .await;
+    let (status, _) = call(
+        &setup.app,
+        Method::PATCH,
+        "/api/agents/support",
+        &setup.alice,
+        Some(json!({ "tools": ["archive_report"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_catalog_and_the_people_of_an_agent(pool: PgPool) {
+    let setup = setup(&pool).await;
+    create(&setup, "support", "Suporte").await;
+    let (status, tools) = call(&setup.app, Method::GET, "/api/tools", &setup.alice, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let names: Vec<&str> = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["get_time", "run_python", "archive_report"]);
+    assert_eq!(tools[2]["irreversible"], true);
+
+    as_test(
+        &pool,
+        "INSERT INTO agent_permissions (user_id, agent_id, level) VALUES ($1, 'support', 'use')",
+        Some(setup.alice_id),
+    )
+    .await;
+    let (status, people) = call(
+        &setup.app,
+        Method::GET,
+        "/api/agents/support/people",
+        &setup.admin,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let alice = people
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|person| person["email"] == "alice@example.com")
+        .unwrap();
+    assert_eq!(alice["level"], "use");
+
+    let (status, _) = call(
+        &setup.app,
+        Method::GET,
+        "/api/agents/support/people",
+        &setup.alice,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = call(
+        &setup.app,
+        Method::GET,
+        "/api/agents/nobody/people",
+        &setup.admin,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
