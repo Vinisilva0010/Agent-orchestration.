@@ -23,6 +23,7 @@ nothing returns, logs or audits it.
 | The server passes keys through without keeping or returning them | `keys_go_to_the_gateway_with_the_admin_secret_and_never_come_back`, `the_server_refuses_the_issuer_secret_the_master_key_and_provider_keys` |
 | Code in the sandbox sees no secrets, no Docker socket | `the_servers_environment_does_not_reach_the_code`, `the_docker_socket_and_host_secrets_are_out_of_reach` |
 | Configuration and audit output never show secrets | `debug_output_does_not_reveal_secrets`, `changes_are_recorded_in_order_without_secrets_and_chained` |
+| The Telegram bot token stays in the bot process and out of errors and logs | `the_bot_api_sends_plain_text_and_keeps_the_token_out_of_errors`, `tokens_are_checked_and_never_shown`, `the_server_refuses_the_issuer_secret_the_master_key_and_provider_keys` |
 
 ## Spend more than allowed
 
@@ -64,6 +65,9 @@ nothing returns, logs or audits it.
 | An administrator can make a reversible tool ask first, but never make an irreversible one stop asking | `a_reversible_tool_the_administrator_marked_waits_and_runs_only_if_approved`, `extra_approvals_apply_and_irreversible_tools_always_ask`, `approval_can_be_required_for_a_reversible_tool_only_by_name` |
 | Only administrators change what an agent is told or may do, and only to tools the engine knows | `the_builder_refuses_what_the_engine_could_not_honour`, `the_database_refuses_inconsistent_agent_settings`, `the_engine_tools_are_exactly_the_catalog` |
 | An agent's instructions add to the safety rules and never replace them | `instructions_come_after_the_safety_rules` |
+| Only people who may use the agent continue a conversation, once at a time, and only after it answered | `people_who_may_use_the_agent_answer_a_finished_run_once_and_the_text_stays_out_of_the_audit_log`, `only_finished_runs_take_a_new_message` |
+| Telegram acts only for a linked person, with the interface's own rules, and never decides approvals | `tasks_from_telegram_follow_the_same_rules_as_the_interface`, `the_chat_hears_the_answer_and_a_reply_continues_the_conversation` |
+| Telegram link codes work once, expire, and guessing is cut off; strangers and groups get nothing | `a_chat_is_linked_once_with_a_fresh_code_and_strangers_get_nothing`, `codes_use_the_alphabet_and_typing_variations_are_accepted` |
 | Only people allowed on the agent decide, once per request | `only_people_allowed_on_the_agent_decide_once_and_each_request_is_claimed_once` |
 | People see an agent's runs only if they may see the agent; viewers never act | `runs_are_visible_only_to_people_who_see_the_agent` |
 | Approval cards describe the action with the tool's own description and flag irreversible actions, whatever the model writes | `waiting_calls_are_recorded_with_the_tools_own_description_and_the_decision`, `actions_held_by_the_engine_are_shown_as_irreversible`, `a_run_shows_its_conversation_activity_and_waiting_actions` |
