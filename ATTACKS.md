@@ -60,6 +60,10 @@ nothing returns, logs or audits it.
 | Injected instructions cannot run an irreversible action | `instructions_hidden_in_tool_results_cannot_run_an_irreversible_action`, `irreversible_tool_waits_for_approval`, `anything_but_explicit_approval_rejects` |
 | An approved action runs at most once, even after a crash or a race | `an_action_started_before_a_crash_never_runs_again`, `concurrent_decisions_run_the_tool_once` |
 | Tools outside the run's set cannot be called | `tools_outside_the_subset_cannot_be_called` |
+| An agent gets only the tools an administrator gave it; a tool taken away stops working even for a waiting run | `only_given_tools_are_offered_and_unknown_names_are_ignored`, `an_agent_with_no_tools_has_none`, `the_engine_reads_what_the_agent_builder_saved` |
+| An administrator can make a reversible tool ask first, but never make an irreversible one stop asking | `a_reversible_tool_the_administrator_marked_waits_and_runs_only_if_approved`, `extra_approvals_apply_and_irreversible_tools_always_ask`, `approval_can_be_required_for_a_reversible_tool_only_by_name` |
+| Only administrators change what an agent is told or may do, and only to tools the engine knows | `the_builder_refuses_what_the_engine_could_not_honour`, `the_database_refuses_inconsistent_agent_settings`, `the_engine_tools_are_exactly_the_catalog` |
+| An agent's instructions add to the safety rules and never replace them | `instructions_come_after_the_safety_rules` |
 | Only people allowed on the agent decide, once per request | `only_people_allowed_on_the_agent_decide_once_and_each_request_is_claimed_once` |
 | People see an agent's runs only if they may see the agent; viewers never act | `runs_are_visible_only_to_people_who_see_the_agent` |
 | Approval cards describe the action with the tool's own description and flag irreversible actions, whatever the model writes | `waiting_calls_are_recorded_with_the_tools_own_description_and_the_decision`, `actions_held_by_the_engine_are_shown_as_irreversible`, `a_run_shows_its_conversation_activity_and_waiting_actions` |
