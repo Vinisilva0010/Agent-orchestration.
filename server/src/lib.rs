@@ -12,6 +12,7 @@ pub mod http;
 mod run_views;
 mod runs;
 mod tasks;
+pub mod telegram;
 mod workspace;
 
 use secrecy::{ExposeSecret, SecretString};

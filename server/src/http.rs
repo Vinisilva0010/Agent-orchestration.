@@ -243,6 +243,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::run_views::routes())
         .merge(crate::tasks::routes())
         .merge(crate::workspace::routes())
+        .merge(crate::telegram::routes())
         .layer(middleware::from_fn_with_state(state.clone(), check_origin))
         .layer(middleware::from_fn(security_headers))
         .with_state(state)

@@ -4,9 +4,14 @@
 
 use thiserror::Error;
 
-/// The vault master key, and the gateway admin secret that changes keys and
-/// limits. The engine only needs the issuer secret.
-const FORBIDDEN_NAMES: [&str; 2] = ["GATEWAY_MASTER_KEY", "GATEWAY_ADMIN_SECRET"];
+/// The vault master key, the gateway admin secret that changes keys and
+/// limits, and the Telegram bot token, which only `server telegram` holds.
+/// The engine only needs the issuer secret.
+const FORBIDDEN_NAMES: [&str; 3] = [
+    "GATEWAY_MASTER_KEY",
+    "GATEWAY_ADMIN_SECRET",
+    "TELEGRAM_BOT_TOKEN",
+];
 const FORBIDDEN_NAME_PARTS: [&str; 2] = ["API_KEY", "PRIVATE_KEY"];
 /// Value prefixes of provider keys (OpenAI and Anthropic, Google, xAI).
 const PROVIDER_KEY_PREFIXES: [&str; 4] = ["sk-", "AIza", "AQ.", "xai-"];
@@ -78,6 +83,7 @@ mod tests {
             "GEMINI_API_KEY",
             "openai_api_key",
             "SSH_PRIVATE_KEY",
+            "TELEGRAM_BOT_TOKEN",
         ] {
             assert_eq!(find_problems([(name, "x")]).len(), 1, "{name}");
         }

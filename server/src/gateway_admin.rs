@@ -32,7 +32,7 @@ pub fn unsafe_server_env(names: impl IntoIterator<Item = String>) -> Vec<String>
             let upper = name.to_ascii_uppercase();
             matches!(
                 upper.as_str(),
-                "GATEWAY_ISSUER_SECRET" | "GATEWAY_MASTER_KEY"
+                "GATEWAY_ISSUER_SECRET" | "GATEWAY_MASTER_KEY" | "TELEGRAM_BOT_TOKEN"
             ) || upper.contains("API_KEY")
                 || upper.contains("PRIVATE_KEY")
         })
@@ -192,9 +192,10 @@ mod tests {
             "ANTHROPIC_API_KEY",
             "GATEWAY_ADMIN_SECRET",
             "SERVER_DATABASE_URL",
+            "TELEGRAM_BOT_TOKEN",
         ];
         let problems = unsafe_server_env(names.map(str::to_string));
-        assert_eq!(problems.len(), 3, "{problems:?}");
+        assert_eq!(problems.len(), 4, "{problems:?}");
         assert!(
             problems
                 .iter()
