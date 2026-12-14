@@ -25,8 +25,14 @@ pub trait Tool: Send + Sync {
     fn name(&self) -> &str;
     fn description(&self) -> &str;
     fn input_schema(&self) -> Value;
-    /// Irreversible tools run only after a person approves the exact call.
+    /// Irreversible tools run only after a person approves the exact call,
+    /// and at most once.
     fn irreversible(&self) -> bool;
+    /// Whether each call waits for a person. Always true for irreversible
+    /// tools; an administrator may also ask it of a reversible one.
+    fn needs_approval(&self) -> bool {
+        self.irreversible()
+    }
     /// Checks the input without running anything.
     fn validate(&self, input: &Value) -> Result<(), String>;
     fn run(&self, input: Value) -> ToolFuture;
@@ -114,6 +120,40 @@ where
     }
 }
 
+/// A tool whose every call waits for a person, as an administrator asked for
+/// this agent. Everything else is the wrapped tool's own.
+struct ApprovalRequired(Arc<dyn Tool>);
+
+impl Tool for ApprovalRequired {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    fn description(&self) -> &str {
+        self.0.description()
+    }
+
+    fn input_schema(&self) -> Value {
+        self.0.input_schema()
+    }
+
+    fn irreversible(&self) -> bool {
+        self.0.irreversible()
+    }
+
+    fn needs_approval(&self) -> bool {
+        true
+    }
+
+    fn validate(&self, input: &Value) -> Result<(), String> {
+        self.0.validate(input)
+    }
+
+    fn run(&self, input: Value) -> ToolFuture {
+        self.0.run(input)
+    }
+}
+
 #[derive(Default)]
 pub struct ToolRegistry {
     tools: Vec<Arc<dyn Tool>>,
@@ -164,6 +204,29 @@ impl ToolRegistry {
             .cloned()
             .collect();
         Ok(Self { tools })
+    }
+
+    /// The same registry, where every call to the named tools waits for a
+    /// person. Names not in the registry are ignored.
+    #[must_use]
+    pub fn requiring_approval(self, names: &[&str]) -> Self {
+        let tools = self
+            .tools
+            .into_iter()
+            .map(|tool| {
+                if names.contains(&tool.name()) && !tool.needs_approval() {
+                    Arc::new(ApprovalRequired(tool)) as Arc<dyn Tool>
+                } else {
+                    tool
+                }
+            })
+            .collect();
+        Self { tools }
+    }
+
+    /// Names of the tools, in order.
+    pub fn names(&self) -> Vec<&str> {
+        self.tools.iter().map(|tool| tool.name()).collect()
     }
 
     /// Returns the tool if it exists and the input is valid, or an error
@@ -233,6 +296,21 @@ mod tests {
                 .unwrap()
                 .starts_with("unknown tool")
         );
+    }
+
+    #[test]
+    fn approval_can_be_required_for_a_reversible_tool_only_by_name() {
+        let registry = ToolRegistry::new(vec![tool()])
+            .unwrap()
+            .requiring_approval(&["archive", "not_there"]);
+        let input = json!({ "report_id": "q3" });
+        let wrapped = registry.validate("archive", &input).unwrap();
+        assert!(wrapped.needs_approval());
+        assert!(!wrapped.irreversible());
+        assert_eq!(wrapped.description(), "Archives.");
+        assert_eq!(registry.specs()[0].name, "archive");
+        let plain = ToolRegistry::new(vec![tool()]).unwrap();
+        assert!(!plain.validate("archive", &input).unwrap().needs_approval());
     }
 
     #[test]

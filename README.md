@@ -8,9 +8,9 @@ irreversible action waits for a person's approval, every model call reserves
 its maximum cost before it starts, and every change is written to an
 append-only, hash-chained audit log.
 
-> **Status:** in active development. Phases 1 to 4 are complete (gateway,
-> engine, sandbox, security hardening and the web interface). Not ready for
-> production use yet.
+> **Status:** in active development. Phases 1 to 6 are complete (gateway,
+> engine, sandbox, security hardening, the web interface, model providers and
+> the agent builder). Not ready for production use yet.
 
 ## What it guarantees
 
@@ -53,7 +53,11 @@ Light, high-contrast and plain Brazilian Portuguese, built for people who are
 not technical:
 
 - **Início**: what is waiting for a decision, start a task, the agents.
-- **Agentes**: each agent's tasks, conversation, what it did, results and spend.
+- **Agentes**: each agent's tasks, conversation, what it did, results and spend,
+  and how it works (instructions and tools).
+- **Criar agente** (administrators): start from a template or from zero, write
+  the instructions, pick tools and which of them ask a person first, the model
+  size, the spending limit per task, and who may use the agent.
 - **Aprovações**: irreversible actions explained before anyone approves.
 - **Gastos**: this month against the limit, tasks stopped by budget, limits per agent.
 - **Pessoas** and **Configurações** (administrators): accounts, roles,
@@ -62,6 +66,25 @@ not technical:
 The pages run under a strict Content Security Policy with a per-request nonce;
 sessions are `__Host-` cookies (Secure, HttpOnly, SameSite=Strict) checked by
 the Rust server on every request.
+
+## Agent builder
+
+Administrators build agents in **Agentes > Criar agente**, without editing
+files:
+
+| Setting | What it does |
+|---|---|
+| Instructions | Up to 8,000 characters, sent after the fixed safety rules; they add to them and never replace them. |
+| Tools | Only tools from the engine's catalog (`protocol/src/catalog.rs`). With none, the agent only writes answers. |
+| Approval | Any reversible tool can be set to wait for a person; irreversible tools always wait. |
+| Model | Small, standard or large, plus an optional larger fallback tier for overloads or repeated invalid tool calls. |
+| Limits | Spending per task (up to US$ 100) and model steps per task (1 to 30). |
+| Access | Who may use or manage the agent, on the agent's own page. |
+
+Changes apply to new tasks and to tasks waiting for a decision: a tool taken
+away cannot run even in a run that already asked for it. Agents created before
+the builder keep the tools every agent had (`get_time`, `archive_report`,
+`run_python`); new agents start with none.
 
 ## Model providers
 
@@ -230,7 +253,7 @@ docs/ working notes
 - [x] Phase 4: web interface
 - [x] Phase 5: more model providers, including any OpenAI-compatible API
       (DeepSeek, Qwen, Kimi, GLM, MiniMax, OpenRouter), with per-model prices
-- [ ] Phase 6: agent builder: instructions, model, tools, approvals and
+- [x] Phase 6: agent builder: instructions, model, tools, approvals and
       permissions per agent
 - [ ] Phase 7: chat with agents in the web interface and on Telegram
 - [ ] Phase 8: connectors and an egress allowlist

@@ -59,6 +59,8 @@ test.describe.serial("workspace with the mock provider", () => {
       description: "Agente criado pelos testes ponta a ponta.",
       tier: "small",
       task_budget_micros: 2_000_000,
+      // New agents start with no tools; these tests use both demo tools.
+      tools: ["get_time", "archive_report"],
     });
     await page.close();
   });

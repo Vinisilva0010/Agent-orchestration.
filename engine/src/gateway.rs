@@ -154,9 +154,10 @@ impl GatewayClient {
 
 /// Client without redirects or proxies, so a token is never sent elsewhere.
 fn build_http(base: &Url) -> Result<Client, GatewayError> {
-    // reqwest is built without a bundled crypto backend; use ring, as the
-    // gateway does. Ignored if one is already installed.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // reqwest is built without a bundled crypto backend. Use aws-lc-rs with
+    // the post-quantum hybrid key exchange (X25519MLKEM768) preferred, as
+    // every service does. Ignored if one is already installed.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     Client::builder()
         .timeout(REQUEST_TIMEOUT)
         .connect_timeout(CONNECT_TIMEOUT)

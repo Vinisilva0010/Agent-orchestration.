@@ -239,3 +239,64 @@ async fn a_started_task_runs_after_the_claim_is_committed(pool: PgPool) {
     .unwrap();
     assert_eq!((status.as_str(), cost), ("completed", 7));
 }
+
+#[sqlx::test(migrations = false)]
+async fn the_engine_reads_what_the_agent_builder_saved(pool: PgPool) {
+    workspace(&pool).await;
+    let store = RunStore::new(pool.clone());
+
+    // An agent made after the builder exists starts with no tools.
+    let fresh = store.agent_profile("support").await.unwrap().unwrap();
+    assert!(fresh.tools.is_empty());
+    assert_eq!(fresh.max_steps, 8);
+    assert_eq!(fresh.escalate_to, None);
+
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('ao.actor', 'test', true)")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE agents SET instructions = 'Answer in Portuguese.', \
+         tools = ARRAY['get_time', 'archive_report'], approval_tools = ARRAY['get_time'], \
+         max_steps = 12, tier = 'small', escalate_to = 'standard' WHERE id = 'support'",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let profile = store.agent_profile("support").await.unwrap().unwrap();
+    assert_eq!(profile.instructions, "Answer in Portuguese.");
+    assert_eq!(profile.tools, ["get_time", "archive_report"]);
+    assert_eq!(profile.approval_tools, ["get_time"]);
+    assert_eq!(profile.max_steps, 12);
+    assert_eq!(profile.escalate_to, Some(ModelTier::Standard));
+    assert_eq!(store.agent_profile("nobody").await.unwrap(), None);
+}
+
+#[sqlx::test(migrations = false)]
+async fn the_database_refuses_inconsistent_agent_settings(pool: PgPool) {
+    workspace(&pool).await;
+    // Fixed statements only: each one breaks one rule (support is large).
+    for change in [
+        // An approval for a tool the agent does not have.
+        "UPDATE agents SET approval_tools = ARRAY['get_time'] WHERE id = 'support'",
+        // Names outside the catalog's shape.
+        "UPDATE agents SET tools = ARRAY['Get Time'] WHERE id = 'support'",
+        "UPDATE agents SET tools = ARRAY['get_time', NULL] WHERE id = 'support'",
+        // Moving "up" to a smaller model than the agent's own.
+        "UPDATE agents SET escalate_to = 'standard' WHERE id = 'support'",
+        "UPDATE agents SET max_steps = 0 WHERE id = 'support'",
+        "UPDATE agents SET max_steps = 31 WHERE id = 'support'",
+        "UPDATE agents SET instructions = repeat('a', 8001) WHERE id = 'support'",
+    ] {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SELECT set_config('ao.actor', 'test', true)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let result = sqlx::query(change).execute(&mut *tx).await;
+        assert!(result.is_err(), "accepted: {change}");
+    }
+}

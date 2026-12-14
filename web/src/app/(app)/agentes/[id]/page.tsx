@@ -4,18 +4,22 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState } from "react";
 import { RunView } from "@/components/run-view";
+import { useMe } from "@/components/shell";
 import { TaskForm } from "@/components/task-form";
-import { Badge, Card, ErrorNote, PageTitle, SpendLine } from "@/components/ui";
+import { Badge, Card, ErrorNote, IrreversibleTag, PageTitle, SpendLine, buttonSecondary } from "@/components/ui";
 import { ApiError, messageFor } from "@/lib/api";
-import { STATUS_LABELS, agentStatus, formatMoney, formatTime, statusTone } from "@/lib/format";
+import { TIER_LABELS } from "@/lib/builder";
+import { STATUS_LABELS, agentStatus, formatMoney, formatTime, statusTone, toolLabel } from "@/lib/format";
 import { pickRun } from "@/lib/runs";
-import type { AgentSummary, RunDetail, RunItem } from "@/lib/types";
+import type { AgentDetail, RunDetail, RunItem, ToolEntry } from "@/lib/types";
 import { usePoll } from "@/lib/use-poll";
 
 export default function AgentPage() {
   const { id } = useParams<{ id: string }>();
   const agentPath = `/api/agents/${encodeURIComponent(id)}`;
-  const agent = usePoll<AgentSummary>(agentPath);
+  const me = useMe();
+  const agent = usePoll<AgentDetail>(agentPath);
+  const catalog = usePoll<ToolEntry[]>("/api/tools", 60_000);
   const runs = usePoll<RunItem[]>(`${agentPath}/runs`);
   const [chosen, setChosen] = useState<string | null>(null);
   const selected = pickRun(runs.data ?? [], chosen);
@@ -41,6 +45,7 @@ export default function AgentPage() {
   }
 
   const status = agentStatus(agent.data);
+  const settings = agent.data.settings;
   return (
     <>
       <div className="flex flex-col gap-3">
@@ -51,9 +56,55 @@ export default function AgentPage() {
         ) : null}
       </div>
 
+      {me?.role === "admin" ? (
+        <Link href={`/agentes/${encodeURIComponent(agent.data.id)}/editar`} className={`${buttonSecondary} self-start no-underline`}>
+          Editar agente e acessos
+        </Link>
+      ) : null}
+
       <Card>
         <SpendLine title="Gasto deste mês" spent={agent.data.month_spent_micros} limit={agent.data.month_limit_micros} />
       </Card>
+
+      <details className="rounded-2xl border-2 border-ink bg-paper p-6">
+        <summary className="cursor-pointer text-xl font-bold">Como este agente trabalha</summary>
+        <div className="mt-4 flex flex-col gap-4">
+          <p className="text-lg">
+            <span className="font-bold">Modelo:</span> {TIER_LABELS[agent.data.tier].label}.{" "}
+            <span className="font-bold">Limite por tarefa:</span> {formatMoney(agent.data.task_budget_micros)}.
+          </p>
+          <div className="flex flex-col gap-2">
+            <h3 className="text-lg font-bold">Ferramentas</h3>
+            {settings.tools.length === 0 ? (
+              <p className="text-lg">Nenhuma. Este agente apenas escreve respostas.</p>
+            ) : (
+              <ul className="flex flex-col gap-2">
+                {settings.tools.map((name) => {
+                  const irreversible = catalog.data?.find((tool) => tool.name === name)?.irreversible ?? false;
+                  const asks = irreversible || settings.approval_tools.includes(name);
+                  return (
+                    <li key={name} className="flex flex-wrap items-center gap-3 text-lg">
+                      <span className="font-bold">{toolLabel(name)}</span>
+                      {irreversible ? <IrreversibleTag /> : null}
+                      <span>{asks ? "pede aprovação antes de cada uso" : "usa sem pedir aprovação"}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+          <div className="flex flex-col gap-2">
+            <h3 className="text-lg font-bold">Instruções</h3>
+            {settings.instructions ? (
+              <p className="whitespace-pre-wrap break-words rounded-[10px] border-2 border-ink bg-panel px-4 py-3 text-lg">
+                {settings.instructions}
+              </p>
+            ) : (
+              <p className="text-lg">Nenhuma instrução além das regras de segurança do sistema.</p>
+            )}
+          </div>
+        </div>
+      </details>
 
       {agent.data.can_use ? (
         <section className="flex flex-col gap-4" aria-labelledby="new-task-title">

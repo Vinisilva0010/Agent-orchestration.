@@ -22,9 +22,10 @@ pub(crate) const RETRY_BASE: Duration = Duration::from_secs(1);
 /// Client without redirects, so a key is never sent to another host.
 /// `https_only` is false only in tests that use a local fake server.
 pub(crate) fn build_client(https_only: bool) -> Result<Client, ProviderError> {
-    // reqwest is built without a bundled crypto backend. Use ring, the same
-    // backend used for database TLS. Ignored if one is already installed.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // reqwest is built without a bundled crypto backend. Use aws-lc-rs with
+    // the post-quantum hybrid key exchange (X25519MLKEM768) preferred, as
+    // every service does. Ignored if one is already installed.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     Client::builder()
         .timeout(REQUEST_TIMEOUT)
         .connect_timeout(CONNECT_TIMEOUT)

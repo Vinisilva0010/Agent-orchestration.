@@ -148,6 +148,18 @@ Rules:
   limit.
 - After a tier change, reasoning blocks produced by the previous model are
   not sent to the new one; the saved history keeps them.
+- Agent builder (Phase 6): administrators set each agent's instructions,
+  tools, extra approvals, step limit (1 to 30) and highest fallback tier. The
+  server accepts only tool names from the shared catalog (`protocol::catalog`),
+  which a test keeps equal to the engine's tools. Instructions are sent after
+  the fixed safety rules, inside `<agent_instructions>` tags, and say they never
+  override them; administrators are trusted, but the rules still come first.
+  An administrator can add approval to a reversible tool but cannot remove it
+  from an irreversible one. The engine reads the agent's settings every time
+  it builds a run, so a tool taken away cannot run even in a run that was
+  already waiting. Every change, instructions included, is in the audit log
+  with the administrator who made it. Members with "manage" access cannot
+  change any of it.
 - Each run gets a fixed tool subset (`ToolRegistry::only`); tools outside it
   cannot be called even if the model asks for them, and the subset never
   changes mid-run, so the cached prefix stays byte-identical (tested).

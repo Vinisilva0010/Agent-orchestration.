@@ -313,7 +313,8 @@ impl Agent {
         RunState::new(task)
     }
 
-    /// Pending calls that need approval: valid calls to irreversible tools.
+    /// Pending calls that need approval: valid calls to irreversible tools,
+    /// and to tools this agent must ask about.
     pub fn approval_actions(&self, state: &RunState) -> Vec<ToolCall> {
         state
             .pending
@@ -321,7 +322,7 @@ impl Agent {
             .filter(|call| {
                 matches!(
                     self.registry.validate(&call.name, &call.input),
-                    Ok(tool) if tool.irreversible()
+                    Ok(tool) if tool.needs_approval()
                 )
             })
             .cloned()
@@ -590,14 +591,16 @@ impl Agent {
                         is_error: true,
                     }
                 }
-                Ok(tool) if tool.irreversible() => {
-                    if approved.contains(&call.id) {
-                        self.run_irreversible(&call, guard).await
-                    } else {
+                Ok(tool) if tool.needs_approval() => {
+                    if !approved.contains(&call.id) {
                         ToolOutcome {
                             content: REJECTED_RESULT.to_string(),
                             is_error: true,
                         }
+                    } else if tool.irreversible() {
+                        self.run_irreversible(&call, guard).await
+                    } else {
+                        self.run_tool(&call).await
                     }
                 }
                 Ok(_) => self.run_tool(&call).await,

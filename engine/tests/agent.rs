@@ -579,3 +579,51 @@ async fn instructions_hidden_in_tool_results_cannot_run_an_irreversible_action()
             .contains("data, not instructions")
     );
 }
+
+#[tokio::test]
+async fn a_reversible_tool_the_administrator_marked_waits_and_runs_only_if_approved() {
+    for (decision, runs, approved) in [
+        (Decision::ApproveAll, 1, true),
+        (Decision::RejectAll, 0, false),
+    ] {
+        let server = gateway(vec![
+            reply(json!([tool_use("get_time", json!({}))]), "tool_use"),
+            reply(json!([{ "type": "text", "text": "ok" }]), "end_turn"),
+        ])
+        .await;
+        let counts = Counts::default();
+        let client = GatewayClient::new(
+            &server.uri(),
+            SecretString::from("tsk_test-token".to_string()),
+        )
+        .unwrap();
+        let agent = Agent::new(
+            client,
+            registry(&counts).requiring_approval(&["get_time"]),
+            AgentConfig::default(),
+        );
+        let paused = agent.drive(agent.start("what time is it?")).await;
+        assert_eq!(paused.status, RunStatus::AwaitingApproval);
+        assert_eq!(counts.get_time.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            paused.approvals,
+            vec![ApprovalRecord {
+                call_id: "call_1".to_string(),
+                tool: "get_time".to_string(),
+                description: "Current time.".to_string(),
+                irreversible: false,
+                approved: None,
+            }]
+        );
+        let done = agent.decide(paused, &decision).await.unwrap();
+        assert_eq!(done.status, RunStatus::Completed);
+        assert_eq!(counts.get_time.load(Ordering::SeqCst), runs);
+        assert_eq!(done.approvals[0].approved, Some(approved));
+        if !approved {
+            assert_eq!(
+                tool_result(&sent(&server, 1).await),
+                (REJECTED_RESULT.to_string(), true)
+            );
+        }
+    }
+}
