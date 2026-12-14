@@ -23,6 +23,10 @@ updates:
       # with the interface work in Phase 4. TypeScript 7.0 broke the build.
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+      # The browser tests run inside the official Playwright image pinned by
+      # digest in scripts/e2e.sh. The package and the image must move
+      # together, by hand, or the tests run against the wrong browsers.
+      - dependency-name: "@playwright/test"
 
   - package-ecosystem: github-actions
     directory: /
